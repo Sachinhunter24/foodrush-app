@@ -1,111 +1,68 @@
-import { createClient } from '../../../lib/supabase/server'
-import { redirect } from 'next/navigation'
-import AdminProducts from '../../../components/AdminProducts'
-import AdminOrders from '../../../components/AdminOrders'
-import { LayoutDashboard, Package, ShoppingBag } from 'lucide-react'
+'use client'
+import { useEffect, useState, useCallback } from 'react'
+import { createClient } from '../../../lib/supabase/client'
+import { useRouter } from 'next/navigation'
+import { ShieldCheck, ShieldAlert, Store, UtensilsCrossed } from 'lucide-react'
 
-export default async function AdminPage() {
-  const supabase = await createClient()
+const supabase = createClient()
 
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) redirect('/login')
+interface AdminRest { id: string; name: string; slug: string; cuisine: string; is_active: boolean }
+interface AdminOrder { id: string; order_number: string; grand_total: number; order_status: string; payment_method: string }
 
-  // Only allow admin email
-  if (user.email !== process.env.ADMIN_EMAIL) redirect('/')
+export default function AdminBoardPage() {
+  const [ok, setOk] = useState<boolean | null>(null)
+  const [rests, setRests] = useState<AdminRest[]>([])
+  const [orders, setOrders] = useState<AdminOrder[]>([])
+  const [name, setName] = useState('')
+  const [cuisine, setCuisine] = useState('Pizza & Burgers')
+  const [msg, setMsg] = useState('')
+  const router = useRouter()
 
-  const [{ data: products }, { data: categories }, { data: orders }] = await Promise.all([
-    supabase.from('products').select('*, categories(*)').order('created_at', { ascending: false }),
-    supabase.from('categories').select('*'),
-    supabase.from('orders').select('*, profiles(*), order_items(*, products(*))').order('created_at', { ascending: false }),
-  ])
+  const loadAdmin = useCallback(async () => {
+    const [r, o] = await Promise.all([
+      supabase.from('restaurants').select('id, name, slug, cuisine, is_active').order('created_at'),
+      supabase.from('orders').select('id, order_number, grand_total, order_status, payment_method').order('created_at', { ascending: false }).limit(20),
+    ])
+    if (r.data) setRests(r.data as AdminRest[])
+    if (o.data) setOrders(o.data as AdminOrder[])
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    ;(async () => {
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) return router.push('/login')
+      const { data: prof } = await supabase.from('profiles').select('role').eq('id', user.id).single()
+      if (active) setOk(prof?.role === 'super_admin')
+      if (prof?.role === 'super_admin') await loadAdmin()
+    })()
+    return () => { active = false }
+  }, [router, loadAdmin])
+
+  const addRestaurant = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!name.trim()) return
+    const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')
+    const { error } = await supabase.from('restaurants').insert({ name: name.trim(), slug, cuisine: cuisine.trim(), is_active: true })
+    setMsg(error ? error.message : `${name.trim()} added!`)
+    if (!error) { setName(''); await loadAdmin() }
+  }
+
+  if (ok === null) return <div className="p-12 text-center text-sm text-gray-500">Verifying Super Admin...</div>
+  if (!ok) return <div className="p-16 text-center space-y-2"><ShieldAlert className="w-9 h-9 text-red-500 mx-auto" /><h1 className="text-lg font-extrabold">Super Admin Only</h1></div>
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
-        
-        {/* Header with icon */}
-        <div className="flex items-center gap-3 mb-8 pb-4 border-b border-gray-200">
-          <div className="p-2 bg-black rounded-xl shadow-sm">
-            <LayoutDashboard className="w-5 h-5 text-white" strokeWidth={1.5} />
-          </div>
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 tracking-tight">
-              Admin Panel
-            </h1>
-            <p className="text-sm text-gray-400 mt-0.5">Manage your store</p>
-          </div>
-        </div>
-
-        {/* Stats Cards - New */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-10">
-          <div className="bg-white rounded-xl border border-gray-100 p-5 shadow-sm hover:shadow-md transition-shadow">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-400 font-medium">Total Orders</p>
-                <p className="text-2xl font-bold text-gray-900 mt-1">{orders?.length || 0}</p>
-              </div>
-              <div className="w-10 h-10 bg-black/5 rounded-lg flex items-center justify-center">
-                <ShoppingBag className="w-5 h-5 text-black/60" strokeWidth={1.5} />
-              </div>
-            </div>
-          </div>
-          
-          <div className="bg-white rounded-xl border border-gray-100 p-5 shadow-sm hover:shadow-md transition-shadow">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-400 font-medium">Total Products</p>
-                <p className="text-2xl font-bold text-gray-900 mt-1">{products?.length || 0}</p>
-              </div>
-              <div className="w-10 h-10 bg-black/5 rounded-lg flex items-center justify-center">
-                <Package className="w-5 h-5 text-black/60" strokeWidth={1.5} />
-              </div>
-            </div>
-          </div>
-          
-          <div className="bg-white rounded-xl border border-gray-100 p-5 shadow-sm hover:shadow-md transition-shadow">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-400 font-medium">Categories</p>
-                <p className="text-2xl font-bold text-gray-900 mt-1">{categories?.length || 0}</p>
-              </div>
-              <div className="w-10 h-10 bg-black/5 rounded-lg flex items-center justify-center">
-                <LayoutDashboard className="w-5 h-5 text-black/60" strokeWidth={1.5} />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Orders Section */}
-        <div className="mb-12">
-          <div className="flex items-center gap-2 mb-5">
-            <div className="w-1 h-6 bg-black rounded-full" />
-            <h2 className="text-lg font-bold text-gray-900">Orders Management</h2>
-            <span className="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full ml-2">
-              {orders?.length || 0}
-            </span>
-          </div>
-          <div className="bg-white rounded-2xl border border-gray-100 overflow-hidden shadow-sm">
-            <AdminOrders initialOrders={orders || []} />
-          </div>
-        </div>
-
-        {/* Products Section */}
-        <div>
-          <div className="flex items-center gap-2 mb-5">
-            <div className="w-1 h-6 bg-black rounded-full" />
-            <h2 className="text-lg font-bold text-gray-900">Products Management</h2>
-            <span className="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full ml-2">
-              {products?.length || 0}
-            </span>
-          </div>
-          <div className="bg-white rounded-2xl border border-gray-100 overflow-hidden shadow-sm">
-            <AdminProducts
-              initialProducts={products || []}
-              categories={categories || []}
-            />
-          </div>
-        </div>
-
+    <div className="max-w-6xl mx-auto px-4 py-8 space-y-8">
+      <div className="flex items-center gap-3 border-b pb-4"><ShieldCheck className="w-6 h-6" /><h1 className="text-2xl font-extrabold">Super Admin Board</h1></div>
+      <form onSubmit={addRestaurant} className="bg-white rounded-2xl border p-4 flex flex-wrap gap-3">
+        <input value={name} onChange={e => setName(e.target.value)} placeholder="New Brand / Kitchen (e.g. Royal Thali)" className="px-3 py-2 border rounded-xl text-sm flex-1 min-w-48" />
+        <input value={cuisine} onChange={e => setCuisine(e.target.value)} placeholder="Cuisine" className="px-3 py-2 border rounded-xl text-sm w-44" />
+        <button type="submit" className="px-4 py-2 bg-black text-white rounded-xl text-sm font-bold inline-flex items-center gap-1.5"><Store className="w-4 h-4" />Add Kitchen</button>
+        {msg && <p className="w-full text-xs font-semibold text-emerald-700">{msg}</p>}
+      </form>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="bg-white rounded-2xl border p-4 space-y-2"><h2 className="font-bold text-sm flex items-center gap-1.5"><UtensilsCrossed className="w-4 h-4" />Active Brands ({rests.length})</h2>{rests.map(r => <div key={r.id} className="text-xs flex justify-between py-1.5 border-b last:border-none"><span className="font-bold">{r.name}</span><span className="text-gray-500">{r.cuisine}</span></div>)}</div>
+        <div className="bg-white rounded-2xl border p-4 space-y-2"><h2 className="font-bold text-sm">Recent Orders ({orders.length})</h2>{orders.map(o => <div key={o.id} className="text-xs flex justify-between py-1.5 border-b last:border-none"><span className="font-mono font-bold">#{o.order_number}</span><span>₹{o.grand_total} • {o.order_status}</span></div>)}</div>
       </div>
     </div>
   )

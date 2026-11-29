@@ -1,180 +1,124 @@
-import { createClient } from "../../../lib/supabase/server";
-import { redirect } from "next/navigation";
-import { ShoppingBag, Clock, Package, CheckCircle, XCircle, Truck } from "lucide-react";
-import Link from "next/link";
-import Image from "next/image";
+'use client'
 
-export default async function OrdersPage() {
-  const supabase = await createClient();
+import { useEffect, useState } from 'react'
+import { createClient } from '../../../lib/supabase/client'
+import { useRouter } from 'next/navigation'
+import { ShoppingBag, Clock, CheckCircle, Truck, Utensils } from 'lucide-react'
+import Link from 'next/link'
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect("/login");
+const supabase = createClient()
 
-  const { data: orders } = await supabase
-    .from("orders")
-    .select("*, order_items(*, products(*))")
-    .eq("user_id", user.id)
-    .order("created_at", { ascending: false });
+interface OrderRow {
+  id: string
+  order_number: string
+  items: Array<{ name: string; quantity: number; price: number }> | null
+  grand_total: number
+  payment_method: string
+  payment_status: string
+  order_status: string
+  created_at: string
+}
 
-  const statusColor = (status: string) => {
-    switch (status) {
-      case "pending":
-        return "bg-amber-50 text-amber-700 border-amber-200";
-      case "preparing":
-        return "bg-blue-50 text-blue-700 border-blue-200";
-      case "delivered":
-        return "bg-emerald-50 text-emerald-700 border-emerald-200";
-      case "cancelled":
-        return "bg-rose-50 text-rose-700 border-rose-200";
-      default:
-        return "bg-gray-50 text-gray-700 border-gray-200";
+export default function OrdersPage() {
+  const [orders, setOrders] = useState<OrderRow[]>([])
+  const [loading, setLoading] = useState(true)
+  const router = useRouter()
+
+  useEffect(() => {
+    let active = true
+
+    const fetchOrders = async () => {
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) {
+        router.push('/login')
+        return
+      }
+      const { data } = await supabase
+        .from('orders')
+        .select('id, order_number, items, grand_total, payment_method, payment_status, order_status, created_at')
+        .eq('customer_id', user.id)
+        .order('created_at', { ascending: false })
+      if (active) {
+        setOrders((data as OrderRow[]) || [])
+        setLoading(false)
+      }
     }
-  };
 
-  const getStatusIcon = (status: string) => {
-    switch (status) {
-      case "pending":
-        return <Clock className="w-3.5 h-3.5" strokeWidth={1.75} />;
-      case "preparing":
-        return <Truck className="w-3.5 h-3.5" strokeWidth={1.75} />;
-      case "delivered":
-        return <CheckCircle className="w-3.5 h-3.5" strokeWidth={1.75} />;
-      case "cancelled":
-        return <XCircle className="w-3.5 h-3.5" strokeWidth={1.75} />;
-      default:
-        return <Package className="w-3.5 h-3.5" strokeWidth={1.75} />;
+    fetchOrders()
+
+    const channel = supabase
+      .channel('customer-orders-live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
+        fetchOrders()
+      })
+      .subscribe()
+
+    return () => {
+      active = false
+      supabase.removeChannel(channel)
     }
-  };
+  }, [router])
 
-  if (!orders || orders.length === 0) {
+  if (loading) {
     return (
-      <div className="max-w-2xl mx-auto px-6 lg:px-8 py-24 lg:py-32 text-center">
-        <div className="inline-flex items-center justify-center w-20 h-20 bg-black/5 rounded-2xl mb-6">
-          <Package className="w-10 h-10 text-black/30" strokeWidth={1} />
+      <div className="max-w-4xl mx-auto px-4 py-12 space-y-4">
+        {[...Array(3)].map((_, i) => (
+          <div key={i} className="h-36 bg-gray-100 rounded-2xl animate-pulse" />
+        ))}
+      </div>
+    )
+  }
+
+  if (orders.length === 0) {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-20 text-center">
+        <div className="inline-flex items-center justify-center w-16 h-16 bg-gray-100 rounded-2xl mb-4">
+          <ShoppingBag className="w-8 h-8 text-gray-400" />
         </div>
-        <h2 className="text-2xl lg:text-3xl font-light text-black tracking-tight mb-2">No orders yet</h2>
-        <p className="text-black/40 text-sm mb-8">Start exploring and order your favorites</p>
-        <Link
-          href="/"
-          className="inline-flex items-center gap-2 bg-black text-white text-sm font-medium px-6 py-2.5 rounded-full transition-all duration-300 hover:bg-black/80 hover:scale-105 active:scale-95"
-        >
-          <ShoppingBag className="w-3.5 h-3.5" strokeWidth={1.5} />
+        <h2 className="text-2xl font-bold text-gray-900 mb-2">Abhi koi order nahi hai</h2>
+        <p className="text-gray-500 text-sm mb-6">Masala Junction se apna pehla order place karo.</p>
+        <Link href="/" className="inline-flex items-center gap-2 bg-black text-white text-sm font-semibold px-6 py-3 rounded-full">
+          <Utensils className="w-4 h-4" />
           Browse Menu
         </Link>
       </div>
-    );
+    )
   }
 
   return (
-    <div className="max-w-5xl mx-auto px-6 lg:px-8 py-8 lg:py-12">
-      
-      {/* Page Header - Minimal */}
-      <div className="flex items-center gap-3 mb-10">
-        <div className="w-8 h-8 bg-black rounded-sm flex items-center justify-center">
-          <ShoppingBag className="w-4 h-4 text-white" strokeWidth={1.5} />
-        </div>
-        <h1 className="text-2xl lg:text-3xl font-light tracking-tight text-black">Orders</h1>
-        <span className="text-sm text-black/30 ml-2">({orders.length})</span>
-      </div>
-
-      {/* Orders List - Clean cards */}
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+      <h1 className="text-2xl sm:text-3xl font-extrabold text-gray-900 mb-6">Your Orders</h1>
       <div className="space-y-4">
-        {orders.map((order) => (
-          <div
-            key={order.id}
-            className="group bg-white/50 backdrop-blur-sm rounded-2xl border border-black/5 p-6 lg:p-7 transition-all duration-300 hover:border-black/10 hover:shadow-sm"
-          >
-            
-            {/* Order Header */}
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-5 pb-5 border-b border-black/5">
-              <div className="flex items-center gap-2 text-black/40 text-xs tracking-wide uppercase">
-                <Clock className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>
-                  {new Date(order.created_at).toLocaleDateString("en-US", {
-                    year: "numeric",
-                    month: "short",
-                    day: "numeric",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
+        {orders.map(order => {
+          const itemsList = Array.isArray(order.items) ? order.items : []
+          return (
+            <div key={order.id} className="bg-white rounded-2xl border border-gray-100 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-gray-100">
+                <div>
+                  <span className="font-mono text-xs font-bold text-gray-900">#{order.order_number}</span>
+                  <span className="text-xs text-gray-400 ml-3">{new Date(order.created_at).toLocaleString('en-IN')}</span>
+                </div>
+                <span className="text-xs font-bold px-3 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 inline-flex items-center gap-1">
+                  {order.order_status === 'DELIVERED' ? <CheckCircle className="w-3.5 h-3.5" /> : order.order_status === 'OUT_FOR_DELIVERY' ? <Truck className="w-3.5 h-3.5" /> : <Clock className="w-3.5 h-3.5" />}
+                  {order.order_status}
                 </span>
               </div>
-              <div className="flex items-center gap-2">
-                {getStatusIcon(order.status)}
-                <span
-                  className={`text-[11px] font-medium px-2.5 py-1 rounded-full capitalize border ${statusColor(order.status)}`}
-                >
-                  {order.status}
-                </span>
-              </div>
-            </div>
-
-            {/* Order Items - Clean grid */}
-            <div className="space-y-3 mb-5">
-              {order.order_items?.map(
-                (item: {
-                  id: string;
-                  products: { name: string; image_url: string } | null;
-                  quantity: number;
-                  price: number;
-                }) => (
-                  <div key={item.id} className="flex items-center gap-4 py-2">
-                    
-                    {/* Product Image - Minimal square */}
-                    <div className="w-12 h-12 rounded-md overflow-hidden bg-black/5 shrink-0">
-                      {item.products?.image_url ? (
-                        <Image
-                          width={1000}
-                          height={1000}
-                          src={item.products.image_url}
-                          alt={item.products.name}
-                          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center">
-                          <ShoppingBag className="w-4 h-4 text-black/20" strokeWidth={1} />
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Product Info */}
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium text-black truncate">
-                        {item.products?.name}
-                      </p>
-                      <p className="text-[11px] text-black/30 mt-0.5">
-                        Qty {item.quantity}
-                      </p>
-                    </div>
-
-                    {/* Price */}
-                    <p className="text-sm font-medium text-black">
-                      ${(item.price * item.quantity).toFixed(2)}
-                    </p>
+              <div className="space-y-1.5 text-sm">
+                {itemsList.map((it, idx) => (
+                  <div key={idx} className="flex justify-between text-gray-700">
+                    <span>{it.name} × {it.quantity}</span>
+                    <span className="font-semibold">₹{it.price * it.quantity}</span>
                   </div>
-                ),
-              )}
-            </div>
-
-            {/* Order Total - Clean bottom section */}
-            <div className="border-t border-black/5 pt-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-[10px] text-black/25 font-mono tracking-wide">
-                <span>ORDER ID</span>
-                <span>{order.id.slice(0, 12)}</span>
+                ))}
               </div>
-              <div className="flex items-center justify-between lg:justify-end gap-4">
-                <span className="text-black/40 text-xs uppercase tracking-wide">Total</span>
-                <span className="text-xl font-light tracking-tight text-black">
-                  ${order.total_price.toFixed(2)}
-                </span>
+              <div className="flex items-center justify-between pt-3 border-t border-gray-100 text-sm">
+                <span className="text-xs font-semibold text-gray-500">{order.payment_method} • {order.payment_status}</span>
+                <span className="font-extrabold text-gray-900 text-base">Total: ₹{order.grand_total}</span>
               </div>
             </div>
-
-          </div>
-        ))}
+          )
+        })}
       </div>
     </div>
-  );
+  )
 }

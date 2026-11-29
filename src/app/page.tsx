@@ -2,323 +2,252 @@
 
 import { useEffect, useState } from 'react'
 import { createClient } from '../../lib/supabase/client'
-import { Product, Category } from '../../types/index'
+import { MenuItem, Restaurant } from '../../types/index'
 import ProductCard from '../../components/ProductCard'
-import { Search, Pizza, Coffee, Utensils, Sparkles, Star, Clock, Award, Beef, Cookie, Sandwich, Milk, Drumstick } from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
+import { Search, Utensils, Sparkles, Clock, ShieldCheck, Store } from 'lucide-react'
 
 const supabase = createClient()
 
+const FALLBACK_RESTAURANT: Restaurant = {
+  id: '11111111-1111-4111-8111-111111111111',
+  slug: 'masala-junction',
+  name: 'Masala Junction',
+  cuisine: 'South Indian',
+  description: 'Fresh Idli, Dosa, Vada, Upma aur signature combos.',
+  is_pure_veg: true,
+  is_active: true,
+  delivery_fee: 20,
+  free_delivery_above: 99,
+  prep_time_mins: 25,
+}
+
 export default function HomePage() {
-  const [products, setProducts] = useState<Product[]>([])
-  const [categories, setCategories] = useState<Category[]>([])
-  const [selectedCategory, setSelectedCategory] = useState<string>('all')
+  const [items, setItems] = useState<MenuItem[]>([])
+  const [restaurants, setRestaurants] = useState<Restaurant[]>([FALLBACK_RESTAURANT])
+  const [selectedRestaurant, setSelectedRestaurant] = useState<string>('all')
+  const [selectedFilter, setSelectedFilter] = useState<'all' | 'single' | 'combo'>('all')
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    const fetchData = async () => {
-      const [{ data: productsData }, { data: categoriesData }] = await Promise.all([
-        supabase.from('products').select('*, categories(*)').eq('is_available', true),
-        supabase.from('categories').select('*'),
+    const loadMenu = async () => {
+      try {
+      const [{ data: restData }, { data: menuData }] = await Promise.all([
+        supabase.from('restaurants').select('*').eq('is_active', true).order('created_at', { ascending: true }),
+        supabase.from('menu_items').select('*, restaurants(*)').order('sort_order', { ascending: true }),
       ])
-      setProducts(productsData || [])
-      setCategories(categoriesData || [])
-      setLoading(false)
+
+      const activeRestaurants =
+        restData && restData.length > 0 ? (restData as Restaurant[]) : [FALLBACK_RESTAURANT]
+
+      setRestaurants(activeRestaurants)
+      setItems((menuData as MenuItem[]) || [])
+      } catch (e) {
+        console.error(e)
+      } finally {
+        setLoading(false)
+      }
     }
-    fetchData()
+
+    loadMenu()
+
+    const channel = supabase
+      .channel('public-menu-and-restaurants')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'menu_items' },
+        () => {
+          loadMenu()
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'restaurants' },
+        () => {
+          loadMenu()
+        }
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
   }, [])
 
-  const filtered = products.filter(p => {
-    const matchCategory = selectedCategory === 'all' || p.category_id === selectedCategory
-    const matchSearch = p.name.toLowerCase().includes(search.toLowerCase())
-    return matchCategory && matchSearch
-  })
+  const visibleRestaurants =
+    selectedRestaurant === 'all'
+      ? restaurants
+      : restaurants.filter(r => r.id === selectedRestaurant)
 
-  const getCategoryIcon = (catName: string): LucideIcon | null => {
-    const icons: Record<string, LucideIcon> = {
-      'Pizza': Pizza,
-      'Coffee': Coffee,
-      'Fast Food': Utensils,
-      'Burger': Beef,
-      'Dessert': Cookie,
-      'Sandwich': Sandwich,
-      'Drinks': Milk,
-    }
-    return icons[catName] || null
-  }
+  const getRestaurantItems = (restaurantId: string) =>
+    items.filter(item => {
+      const matchRest = item.restaurant_id === restaurantId
+      const matchType =
+        selectedFilter === 'all' ||
+        (selectedFilter === 'single' && item.item_type === 'single') ||
+        (selectedFilter === 'combo' && (item.item_type === 'combo' || item.item_type === 'thali'))
+      const matchSearch =
+        !search.trim() ||
+        item.name.toLowerCase().includes(search.toLowerCase()) ||
+        (item.description || '').toLowerCase().includes(search.toLowerCase())
+      return matchRest && matchType && matchSearch
+    })
+
+  const totalMatchingItems = visibleRestaurants.reduce(
+    (sum, r) => sum + getRestaurantItems(r.id).length,
+    0
+  )
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10">
-
-      {/* Hero Section */}
-      <div className="relative bg-linear-to-br from-gray-900 via-black to-gray-900 rounded-3xl p-8 sm:p-12 mb-12 overflow-hidden">
-        
-        {/* Animated gradient background */}
-        <div className="absolute inset-0 bg-linear-to-r from-orange-500/15 via-yellow-500/15 to-red-500/15 animate-gradient" />
-        
-        {/* Floating particles - خاموش روشن شون */}
-        <div className="absolute top-10 left-10 w-2 h-2 bg-orange-400 rounded-full animate-float-particle" />
-        <div className="absolute top-20 right-20 w-3 h-3 bg-yellow-400 rounded-full animate-float-particle-delayed" />
-        <div className="absolute bottom-10 left-1/3 w-2 h-2 bg-red-400 rounded-full animate-float-particle-slow" />
-        <div className="absolute top-1/2 right-10 w-1.5 h-1.5 bg-orange-300 rounded-full animate-float-particle" />
-        <div className="absolute top-32 left-1/4 w-1.5 h-1.5 bg-yellow-300 rounded-full animate-float-particle-delayed" />
-        <div className="absolute bottom-20 right-1/3 w-2 h-2 bg-red-300 rounded-full animate-float-particle-slow" />
-        <div className="absolute top-1/3 left-1/2 w-1 h-1 bg-orange-400 rounded-full animate-float-particle" />
-        <div className="absolute bottom-1/2 right-1/4 w-1.5 h-1.5 bg-yellow-400 rounded-full animate-float-particle-delayed" />
-        
-        <div className="relative z-10">
-          
-          {/* Top badge */}
-          <div className="flex justify-center mb-8">
-            <div className="inline-flex items-center gap-2 bg-white/10 backdrop-blur-sm rounded-full px-5 py-2">
-              <Sparkles className="w-4 h-4 text-yellow-400" />
-              <span className="text-sm font-medium text-white/90">#1 Food Delivery in Town</span>
-            </div>
+      {/* Hero Banner */}
+      <div className="relative bg-gradient-to-br from-stone-950 via-neutral-900 to-stone-900 rounded-3xl p-7 sm:p-11 mb-8 overflow-hidden text-white">
+        <div className="relative z-10 max-w-2xl">
+          <div className="inline-flex items-center gap-2 bg-white/10 rounded-full px-4 py-1.5 mb-5">
+            <Sparkles className="w-4 h-4 text-amber-400" />
+            <span className="text-xs sm:text-sm font-medium text-white/90">
+              Masala Junction • Multi-Brand Food Delivery
+            </span>
           </div>
-          
-          <div className="flex flex-col lg:flex-row items-center justify-between gap-12">
-            
-            {/* Left side - Text content */}
-            <div className="flex-1 text-center lg:text-left">
-              <h1 className="text-4xl sm:text-5xl lg:text-7xl font-black text-white mb-6 leading-tight">
-                Craving 
-                <span className="block text-transparent bg-linear-to-r from-orange-400 via-yellow-400 to-red-400 bg-clip-text animate-gradient-text">
-                  Something Good?
-                </span>
-              </h1>
-              
-              <p className="text-white/70 text-base sm:text-lg max-w-md mx-auto lg:mx-0 mb-8">
-                From juicy burgers to cheesy pizzas and crispy fries — we bring the heat, right to your door. Fresh, fast, and dangerously delicious.
-              </p>
-              
-              <div className="flex flex-wrap gap-5 justify-center lg:justify-start mb-8">
-                <div className="flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-orange-400" />
-                  <span className="text-sm text-white/70">30 min delivery</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Star className="w-4 h-4 text-yellow-400" />
-                  <span className="text-sm text-white/70">4.9 ★ (2k+ reviews)</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Award className="w-4 h-4 text-orange-400" />
-                  <span className="text-sm text-white/70">Best of 2024</span>
-                </div>
-              </div>
 
-              {/* CTA Button */}
-              <button className="group bg-white text-black px-8 py-3 rounded-full font-bold text-base transition-all duration-300 hover:scale-105 hover:shadow-2xl flex items-center gap-2 mx-auto lg:mx-0">
-                Order Now
-                <Sparkles className="w-4 h-4 group-hover:rotate-12 transition-transform" />
-              </button>
+          <h1 className="text-3xl sm:text-5xl font-black leading-tight mb-4">
+            Masala Junction —{' '}
+            <span className="text-amber-400">Garam South Indian &amp; Combos.</span>
+          </h1>
+
+          <p className="text-white/75 text-sm sm:text-base mb-6 max-w-xl">
+            Fresh Idli, crispy Vada, Upma, Masala Dosa aur combos ₹60 se shuru. Aage aane wale har naye restaurant ka menu yahan alag se show hoga.
+          </p>
+
+          <div className="flex flex-wrap gap-5 text-xs sm:text-sm text-white/75">
+            <div className="flex items-center gap-2">
+              <Clock className="w-4 h-4 text-amber-400" />
+              <span>25–35 min delivery</span>
             </div>
-
-            {/* Right side - Only floating neon icons, no borders, no text */}
-            <div className="flex-1">
-              <div className="grid grid-cols-2 gap-8 items-center">
-                
-                {/* Pizza - Large */}
-                <div className="col-span-2 flex justify-center mb-4">
-                  <div className="animate-float-slow">
-                    <Pizza 
-                      className="w-28 h-28 sm:w-36 sm:h-36 text-orange-400 drop-shadow-[0_0_15px_rgba(249,115,22,0.8)] hover:drop-shadow-[0_0_25px_rgba(249,115,22,1)] transition-all duration-300 cursor-pointer" 
-                      strokeWidth={1.2} 
-                    />
-                  </div>
-                </div>
-
-                {/* Burger */}
-                <div className="animate-float flex justify-center">
-                  <Beef 
-                    className="w-20 h-20 sm:w-24 sm:h-24 text-amber-500 drop-shadow-[0_0_12px_rgba(245,158,11,0.7)] hover:drop-shadow-[0_0_20px_rgba(245,158,11,0.9)] transition-all duration-300 cursor-pointer" 
-                    strokeWidth={1.2} 
-                  />
-                </div>
-
-                {/* Hot Dog */}
-                <div className="animate-float-delayed flex justify-center">
-                  <Drumstick 
-                    className="w-20 h-20 sm:w-24 sm:h-24 text-red-500 drop-shadow-[0_0_12px_rgba(239,68,68,0.7)] hover:drop-shadow-[0_0_20px_rgba(239,68,68,0.9)] transition-all duration-300 cursor-pointer" 
-                    strokeWidth={1.2} 
-                  />
-                </div>
-
-                {/* Sandwich */}
-                <div className="animate-float-slow flex justify-center">
-                  <Sandwich 
-                    className="w-20 h-20 sm:w-24 sm:h-24 text-green-500 drop-shadow-[0_0_12px_rgba(34,197,94,0.7)] hover:drop-shadow-[0_0_20px_rgba(34,197,94,0.9)] transition-all duration-300 cursor-pointer" 
-                    strokeWidth={1.2} 
-                  />
-                </div>
-
-                {/* Drink */}
-                <div className="animate-float flex justify-center">
-                  <Coffee 
-                    className="w-20 h-20 sm:w-24 sm:h-24 text-cyan-500 drop-shadow-[0_0_12px_rgba(6,182,212,0.7)] hover:drop-shadow-[0_0_20px_rgba(6,182,212,0.9)] transition-all duration-300 cursor-pointer" 
-                    strokeWidth={1.2} 
-                  />
-                </div>
-              </div>
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <span>Pure Veg Kitchen</span>
             </div>
-
           </div>
         </div>
       </div>
 
-      {/* Search Bar */}
-      <div className="relative mb-8 max-w-md mx-auto lg:mx-0">
-        <div className="absolute inset-y-0 left-0 flex items-center pl-4 pointer-events-none">
-          <Search className="w-4 h-4 text-black/40" strokeWidth={1.5} />
-        </div>
-        <input
-          type="text"
-          placeholder="Search for pizza, burger, sushi..."
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-          className="w-full pl-10 pr-4 py-3 bg-white border border-black/10 rounded-full focus:outline-none focus:border-black/30 transition-all duration-200 text-black placeholder:text-black/30 text-sm"
-        />
-      </div>
-
-      {/* Categories */}
-      <div className="flex gap-2 overflow-x-auto pb-4 mb-8 scrollbar-hide">
+      {/* Restaurant Quick Jump / Filter Pills */}
+      <div className="flex gap-2 overflow-x-auto pb-3 mb-4">
         <button
-          onClick={() => setSelectedCategory('all')}
-          className={`px-4 py-2 rounded-full text-sm font-medium whitespace-nowrap transition-all duration-200 ${
-            selectedCategory === 'all'
-              ? 'bg-black text-white'
-              : 'bg-black/5 text-black/70 hover:bg-black/10'
+          type="button"
+          onClick={() => setSelectedRestaurant('all')}
+          className={`px-4 py-2 rounded-full text-sm font-semibold whitespace-nowrap transition ${
+            selectedRestaurant === 'all'
+              ? 'bg-amber-500 text-black'
+              : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
           }`}
         >
-          All
+          All Restaurants ({restaurants.length})
         </button>
-        {categories.map(cat => {
-          const Icon = getCategoryIcon(cat.name)
-          return (
-            <button
-              key={cat.id}
-              onClick={() => setSelectedCategory(cat.id)}
-              className={`flex items-center gap-1.5 px-4 py-2 rounded-full text-sm font-medium whitespace-nowrap transition-all duration-200 ${
-                selectedCategory === cat.id
-                  ? 'bg-black text-white'
-                  : 'bg-black/5 text-black/70 hover:bg-black/10'
-              }`}
-            >
-              {Icon && <Icon className="w-3.5 h-3.5" />}
-              {cat.name}
-            </button>
-          )
-        })}
+        {restaurants.map(rest => (
+          <button
+            key={rest.id}
+            type="button"
+            onClick={() => setSelectedRestaurant(rest.id)}
+            className={`px-4 py-2 rounded-full text-sm font-semibold whitespace-nowrap transition ${
+              selectedRestaurant === rest.id
+                ? 'bg-amber-500 text-black'
+                : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+            }`}
+          >
+            {rest.name}
+          </button>
+        ))}
       </div>
 
-      {/* Products Grid */}
-      {loading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {[...Array(6)].map((_, i) => (
-            <div key={i} className="bg-black/5 rounded-2xl h-80 animate-pulse" />
+      {/* Search + Category Pills */}
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-10">
+        <div className="relative w-full md:max-w-sm">
+          <Search className="w-4 h-4 text-gray-400 absolute left-4 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            placeholder="Search idli, dosa, vada, upma, thali..."
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            className="w-full pl-10 pr-4 py-2.5 bg-white border border-gray-200 rounded-full text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none focus:border-black"
+          />
+        </div>
+
+        <div className="flex gap-2 overflow-x-auto pb-1">
+          {[
+            { id: 'all', label: 'All Food' },
+            { id: 'single', label: 'Singles' },
+            { id: 'combo', label: 'Combos & Thali' },
+          ].map(tab => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSelectedFilter(tab.id as 'all' | 'single' | 'combo')}
+              className={`px-4 py-2 rounded-full text-sm font-semibold whitespace-nowrap transition ${
+                selectedFilter === tab.id
+                  ? 'bg-black text-white'
+                  : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+              }`}
+            >
+              {tab.label}
+            </button>
           ))}
         </div>
-      ) : filtered.length === 0 ? (
-        <div className="text-center py-16 bg-black/5 rounded-2xl">
-          <div className="inline-flex items-center justify-center w-16 h-16 bg-black/10 rounded-full mb-4">
-            <Search className="w-6 h-6 text-black/30" />
-          </div>
-          <p className="text-black/50">No food found</p>
-        </div>
-      ) : (
-        <>
-          <div className="mb-5">
-            <p className="text-sm text-black/50">{filtered.length} items</p>
-          </div>
+      </div>
+
+      {/* Restaurant-wise Grouped Sections: Restaurant Name on Top -> Its Items Below */}
+      {loading ? (
+        <div className="space-y-8">
+          <div className="h-8 w-56 bg-gray-100 rounded-xl animate-pulse" />
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            {filtered.map(product => (
-              <ProductCard key={product.id} product={product} />
+            {[...Array(6)].map((_, i) => (
+              <div key={i} className="bg-gray-100 rounded-3xl h-72 animate-pulse" />
             ))}
           </div>
-        </>
+        </div>
+      ) : totalMatchingItems === 0 ? (
+        <div className="text-center py-16 bg-gray-50 rounded-3xl border border-gray-100">
+          <Utensils className="w-8 h-8 text-gray-300 mx-auto mb-3" />
+          <p className="text-gray-500 text-sm">Koi item nahi mila. Search ya filter change karke dekho.</p>
+        </div>
+      ) : (
+        <div className="space-y-12">
+          {visibleRestaurants.map(rest => {
+            const restItems = getRestaurantItems(rest.id)
+            if (restItems.length === 0) return null
+
+            return (
+              <section key={rest.id} className="space-y-5">
+                {/* Restaurant Header */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-gray-200">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center">
+                      <Store className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-2xl font-black text-gray-900">{rest.name}</h2>
+                      <p className="text-xs sm:text-sm text-gray-500">
+                        {rest.cuisine} • {rest.prep_time_mins} mins • Delivery ₹{rest.delivery_fee} (Free above ₹{rest.free_delivery_above})
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-xs font-semibold px-3 py-1 rounded-full bg-gray-100 text-gray-700">
+                    {restItems.length} items
+                  </span>
+                </div>
+
+                {/* Restaurant's Food Items */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {restItems.map(item => (
+                    <ProductCard key={item.id} product={item} />
+                  ))}
+                </div>
+              </section>
+            )
+          })}
+        </div>
       )}
-
-      <style jsx>{`
-        @keyframes float {
-          0%, 100% { transform: translateY(0px); }
-          50% { transform: translateY(-15px); }
-        }
-        @keyframes float-slow {
-          0%, 100% { transform: translateY(0px); }
-          50% { transform: translateY(-10px); }
-        }
-        @keyframes float-delayed {
-          0%, 100% { transform: translateY(0px); }
-          50% { transform: translateY(-20px); }
-        }
-        @keyframes float-particle {
-          0%, 100% { 
-            transform: translateY(0px) translateX(0px);
-            opacity: 0;
-          }
-          50% { 
-            transform: translateY(-30px) translateX(15px);
-            opacity: 1;
-          }
-        }
-        @keyframes float-particle-delayed {
-          0%, 100% { 
-            transform: translateY(0px) translateX(0px);
-            opacity: 0;
-          }
-          50% { 
-            transform: translateY(-25px) translateX(-15px);
-            opacity: 1;
-          }
-        }
-        @keyframes float-particle-slow {
-          0%, 100% { 
-            transform: translateY(0px) translateX(0px);
-            opacity: 0;
-          }
-          50% { 
-            transform: translateY(-20px) translateX(10px);
-            opacity: 0.7;
-          }
-        }
-        @keyframes gradient {
-          0% { background-position: 0% 50%; }
-          50% { background-position: 100% 50%; }
-          100% { background-position: 0% 50%; }
-        }
-        @keyframes gradient-text {
-          0% { background-position: 0% 50%; }
-          50% { background-position: 100% 50%; }
-          100% { background-position: 0% 50%; }
-        }
-        .animate-float {
-          animation: float 3s ease-in-out infinite;
-        }
-        .animate-float-slow {
-          animation: float-slow 4s ease-in-out infinite;
-        }
-        .animate-float-delayed {
-          animation: float-delayed 3.5s ease-in-out infinite;
-        }
-        .animate-float-particle {
-          animation: float-particle 5s ease-in-out infinite;
-        }
-        .animate-float-particle-delayed {
-          animation: float-particle-delayed 6s ease-in-out infinite;
-        }
-        .animate-float-particle-slow {
-          animation: float-particle-slow 7s ease-in-out infinite;
-        }
-        .animate-gradient {
-          background-size: 200% 200%;
-          animation: gradient 8s ease infinite;
-        }
-        .animate-gradient-text {
-          background-size: 200% 200%;
-          animation: gradient-text 6s ease infinite;
-        }
-      `}</style>
-
     </div>
   )
 }
