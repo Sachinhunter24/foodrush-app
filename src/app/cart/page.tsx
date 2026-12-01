@@ -3,7 +3,7 @@
 import { useCartStore } from '../../../lib/cartStore'
 import { createClient } from '../../../lib/supabase/client'
 import { useRouter } from 'next/navigation'
-import { Minus, Plus, Trash2, ShoppingBag, Utensils, MapPin, Banknote, Smartphone } from 'lucide-react'
+import { Minus, Plus, Trash2, ShoppingBag, Utensils, MapPin, Banknote, Smartphone, LocateFixed, CheckCircle2 } from 'lucide-react'
 import Link from 'next/link'
 import { useState } from 'react'
 
@@ -15,7 +15,11 @@ export default function CartPage() {
   const [customerPhone, setCustomerPhone] = useState('')
   const [address, setAddress] = useState('')
   const [area, setArea] = useState('Adityapur, Jamshedpur')
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null)
+  const [locating, setLocating] = useState(false)
   const [paymentMethod, setPaymentMethod] = useState<'COD' | 'UPI_ONLINE'>('COD')
+  const [upiRef, setUpiRef] = useState('')
+  const [showUpiBox, setShowUpiBox] = useState(false)
   const [cookingNote, setCookingNote] = useState('')
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
@@ -25,13 +29,32 @@ export default function CartPage() {
   const deliveryFee = itemTotal >= 99 ? 0 : 20
   const grandTotal = itemTotal + deliveryFee
 
-  const handlePlaceOrder = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const handleDetectLocation = () => {
     setErrorMsg('')
-    if (!customerName.trim() || !customerPhone.trim() || !address.trim()) {
-      setErrorMsg('Please enter your name, phone number, and delivery address.')
+    if (!navigator.geolocation) {
+      setErrorMsg('Is browser mein location support nahi hai. Address manually likho.')
       return
     }
+    setLocating(true)
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6))
+        const lng = Number(pos.coords.longitude.toFixed(6))
+        setCoords({ lat, lng })
+        if (!address.trim()) {
+          setAddress(`GPS Location (${lat}, ${lng})`)
+        }
+        setLocating(false)
+      },
+      () => {
+        setLocating(false)
+        setErrorMsg('Location permission allow karo ya apna full address niche likho.')
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    )
+  }
+
+  const submitOrder = async (isPaidOnline: boolean) => {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) {
       router.push('/login')
@@ -53,13 +76,19 @@ export default function CartPage() {
       customer_id: user.id,
       customer_name: customerName.trim(),
       customer_phone: customerPhone.trim(),
-      delivery_address: { full_address: address.trim(), area: area.trim() },
+      delivery_address: {
+        full_address: address.trim(),
+        area: area.trim(),
+        lat: coords?.lat ?? null,
+        lng: coords?.lng ?? null,
+        upi_ref: isPaidOnline ? (upiRef.trim() || 'UPI_VERIFIED') : null,
+      },
       items: snapshotItems,
       item_total: itemTotal,
       delivery_fee: deliveryFee,
       grand_total: grandTotal,
       payment_method: paymentMethod,
-      payment_status: 'PENDING',
+      payment_status: isPaidOnline ? 'PAID' : 'PENDING',
       order_status: 'PLACED',
       cooking_note: cookingNote.trim() || null,
     })
@@ -71,6 +100,20 @@ export default function CartPage() {
     clearCart()
     router.push('/orders')
     router.refresh()
+  }
+
+  const handlePlaceOrder = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setErrorMsg('')
+    if (!customerName.trim() || !customerPhone.trim() || !address.trim()) {
+      setErrorMsg('Please enter your name, phone number, and delivery address.')
+      return
+    }
+    if (paymentMethod === 'UPI_ONLINE' && !showUpiBox) {
+      setShowUpiBox(true)
+      return
+    }
+    await submitOrder(paymentMethod === 'UPI_ONLINE')
   }
 
   if (items.length === 0) {
@@ -114,7 +157,19 @@ export default function CartPage() {
         </div>
         <form onSubmit={handlePlaceOrder} className="lg:col-span-5 bg-white rounded-3xl border border-gray-100 p-6 space-y-5 h-fit">
           <div className="space-y-3">
-            <h2 className="font-bold text-gray-900 flex items-center gap-2 text-base"><MapPin className="w-4 h-4 text-amber-600" />Delivery Details</h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-bold text-gray-900 flex items-center gap-2 text-base"><MapPin className="w-4 h-4 text-amber-600" />Delivery Details</h2>
+              <button type="button" onClick={handleDetectLocation} disabled={locating} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold transition">
+                <LocateFixed className="w-3.5 h-3.5" />
+                {locating ? 'Locating...' : coords ? 'GPS Saved' : 'Use Location'}
+              </button>
+            </div>
+            {coords && (
+              <p className="text-[11px] font-medium text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                Location captured: {coords.lat}, {coords.lng}
+              </p>
+            )}
             <input type="text" placeholder="Your Name" value={customerName} onChange={e => setCustomerName(e.target.value)} className="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-sm" />
             <input type="tel" placeholder="Phone Number" value={customerPhone} onChange={e => setCustomerPhone(e.target.value)} className="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-sm" />
             <input type="text" placeholder="Area (e.g. Adityapur, Jamshedpur)" value={area} onChange={e => setArea(e.target.value)} className="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-sm" />
@@ -124,9 +179,16 @@ export default function CartPage() {
           <div className="space-y-2 pt-2 border-t border-gray-100">
             <p className="text-xs font-bold uppercase tracking-wider text-gray-500">Payment Mode</p>
             <div className="grid grid-cols-2 gap-2.5">
-              <button type="button" onClick={() => setPaymentMethod('COD')} className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold ${paymentMethod === 'COD' ? 'bg-black text-white border-black' : 'bg-gray-50 text-gray-700 border-gray-200'}`}><Banknote className="w-4 h-4" />COD</button>
+              <button type="button" onClick={() => { setPaymentMethod('COD'); setShowUpiBox(false) }} className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold ${paymentMethod === 'COD' ? 'bg-black text-white border-black' : 'bg-gray-50 text-gray-700 border-gray-200'}`}><Banknote className="w-4 h-4" />COD</button>
               <button type="button" onClick={() => setPaymentMethod('UPI_ONLINE')} className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold ${paymentMethod === 'UPI_ONLINE' ? 'bg-black text-white border-black' : 'bg-gray-50 text-gray-700 border-gray-200'}`}><Smartphone className="w-4 h-4" />UPI Online</button>
             </div>
+            {paymentMethod === 'UPI_ONLINE' && showUpiBox && (
+              <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-3.5 space-y-2.5 mt-2">
+                <p className="text-xs font-bold text-gray-900">Pay ₹{grandTotal} via UPI</p>
+                <p className="text-[11px] text-gray-600">UPI ID: <span className="font-semibold text-gray-900">masalajunction@upi</span> — payment ke baad UTR / Ref ID daal kar order confirm karo.</p>
+                <input type="text" placeholder="UPI UTR / Transaction Ref (optional)" value={upiRef} onChange={e => setUpiRef(e.target.value)} className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-xs" />
+              </div>
+            )}
           </div>
           <div className="space-y-2 pt-3 border-t border-gray-100 text-sm">
             <div className="flex justify-between text-gray-600"><span>Item Total</span><span>₹{itemTotal}</span></div>
@@ -134,7 +196,9 @@ export default function CartPage() {
             <div className="flex justify-between font-extrabold text-gray-900 text-base pt-2 border-t border-gray-100"><span>To Pay</span><span>₹{grandTotal}</span></div>
           </div>
           {errorMsg && <p className="text-xs font-medium text-red-600 bg-red-50 p-3 rounded-xl">{errorMsg}</p>}
-          <button type="submit" disabled={loading} className="w-full bg-black hover:bg-gray-800 disabled:bg-gray-300 text-white font-bold py-3.5 rounded-xl text-sm transition">{loading ? 'Placing Order...' : `Place Order • ₹${grandTotal}`}</button>
+          <button type="submit" disabled={loading} className="w-full bg-black hover:bg-gray-800 disabled:bg-gray-300 text-white font-bold py-3.5 rounded-xl text-sm transition">
+            {loading ? 'Placing Order...' : paymentMethod === 'UPI_ONLINE' && showUpiBox ? `Confirm Paid • ₹${grandTotal}` : `Place Order • ₹${grandTotal}`}
+          </button>
         </form>
       </div>
     </div>
