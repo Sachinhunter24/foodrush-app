@@ -1,29 +1,18 @@
 import type { Metadata } from 'next'
-import { Inter } from 'next/font/google'
 import './globals.css'
-import Header from '../../components/Header'
-import Footer from '../../components/Footer'
-
-const inter = Inter({ subsets: ['latin'] })
+import Header from '../components/Header'
 
 export const metadata: Metadata = {
-  title: 'FoodRush - Order Your Favorite Food',
-  description: 'Order delicious food from the best restaurants near you',
+  title: 'Masala Junction | FoodRush Kitchens',
+  description: 'Fresh pure-veg meals delivered with live kitchen and delivery tracking.',
 }
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode
-}) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body className={`${inter.className} bg-gray-50 min-h-screen flex flex-col`}>
+      <body className="bg-gray-50 text-gray-900 dark:bg-neutral-950 dark:text-gray-100 antialiased min-h-screen flex flex-col transition-colors duration-200">
         <Header />
-        <main className="flex-1">
-          {children}
-        </main>
-        <Footer />
+        <main className="flex-1">{children}</main>
       </body>
     </html>
   )
