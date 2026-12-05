@@ -5,6 +5,7 @@ import { createClient } from '../../lib/supabase/client'
 import { MenuItem, Restaurant } from '../../types/index'
 import ProductCard from '../../components/ProductCard'
 import { Search, Utensils, Sparkles, Clock, ShieldCheck, Store } from 'lucide-react'
+import WhatsAppCheckoutBar, { type OrderLineItem } from '@/components/WhatsAppCheckoutBar'
 
 const supabase = createClient()
 
@@ -21,8 +22,68 @@ const FALLBACK_RESTAURANT: Restaurant = {
   prep_time_mins: 25,
 }
 
+
+const DEFAULT_FOOD_PHOTO =
+  'https://images.unsplash.com/photo-1546833999-b9f581a1996d?auto=format&fit=crop&w=600&q=80'
+
+function getMenuItemPhoto(item: any, customMap?: Record<string, string>): string {
+  const key = String(item?.id ?? item?.name ?? '')
+  if (customMap && key && customMap[key]) {
+    return customMap[key]
+  }
+  const direct =
+    item?.image_url ||
+    item?.image ||
+    item?.photo_url ||
+    item?.photo ||
+    item?.thumbnail_url ||
+    item?.img_url
+  if (typeof direct === 'string' && direct.trim().length > 0) {
+    return direct.trim()
+  }
+  return DEFAULT_FOOD_PHOTO
+}
+
 export default function HomePage() {
   const [items, setItems] = useState<MenuItem[]>([])
+
+  const [customPhotos, setCustomPhotos] = useState<Record<string, string>>({})
+  const handleItemPhotoPick = (itemKey: string, file?: File) => {
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setCustomPhotos(prev => {
+          const next = { ...prev, [itemKey]: reader.result as string }
+          try {
+            localStorage.setItem('chakho_item_photos_v1', JSON.stringify(next))
+          } catch {}
+          return next
+        })
+      }
+    }
+    reader.readAsDataURL(file)
+  }
+
+  const [waQtyMap, setWaQtyMap] = useState<Record<string, number>>({})
+  const updateWaQty = (id: string, delta: number) => {
+    setWaQtyMap(prev => {
+      const next = Math.max(0, (prev[id] || 0) + delta)
+      const copy = { ...prev }
+      if (next === 0) delete copy[id]
+      else copy[id] = next
+      return copy
+    })
+  }
+  const waSelectedItems: OrderLineItem[] = items
+    .filter((it: any) => (waQtyMap[it.id] || 0) > 0)
+    .map((it: any) => ({
+      id: String(it.id),
+      name: String(it.name || 'Item'),
+      quantity: waQtyMap[it.id] || 0,
+      price: Number(it.price ?? it.base_price ?? 0),
+    }))
+  const waBillAmount = waSelectedItems.reduce((s, x) => s + x.price * x.quantity, 0)
   const [restaurants, setRestaurants] = useState<Restaurant[]>([FALLBACK_RESTAURANT])
   const [selectedRestaurant, setSelectedRestaurant] = useState<string>('all')
   const [selectedFilter, setSelectedFilter] = useState<'all' | 'single' | 'combo'>('all')
@@ -248,6 +309,56 @@ export default function HomePage() {
           })}
         </div>
       )}
-    </div>
+    
+      <section id="whatsapp-order-box" className="max-w-5xl mx-auto px-4 py-10 space-y-4">
+        <div className="bg-white rounded-3xl border border-gray-200 p-4 shadow-sm space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-extrabold text-gray-900">Quick Quantity Selector (WhatsApp Order)</h2>
+            <span className="text-sm font-black text-gray-900">Bill: ₹{waBillAmount}</span>
+          </div>
+          <div className="divide-y divide-gray-100 max-h-72 overflow-y-auto">
+            {items.map((it: any) => {
+              const q = waQtyMap[it.id] || 0
+              const p = Number(it.price ?? it.base_price ?? 0)
+              return (
+                <div key={String(it.id)} className="py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="mb-1.5 flex items-center gap-2.5">
+                    <img
+                      data-chakho-item-photo="true"
+                      src={getMenuItemPhoto(it, customPhotos)}
+                      alt={String(it.name || 'Food item')}
+                      className="w-14 h-14 rounded-xl object-cover border border-gray-200 shrink-0"
+                    />
+                    <label className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-1 rounded-lg cursor-pointer shrink-0">
+                      <span>Photo</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={e => handleItemPhotoPick(String(it.id ?? it.name ?? ''), e.target.files?.[0])}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                  <p className="text-xs font-extrabold text-gray-900 truncate">{it.name}</p>
+                    <p className="text-[11px] font-semibold text-gray-500">₹{p}</p>
+                  </div>
+                  <div className="inline-flex items-center gap-2 bg-gray-100 rounded-xl px-2.5 py-1">
+                    <button type="button" onClick={() => updateWaQty(String(it.id), -1)} className="font-black text-sm px-1">-</button>
+                    <span className="text-xs font-extrabold">{q}</span>
+                    <button type="button" onClick={() => updateWaQty(String(it.id), 1)} className="font-black text-sm px-1">+</button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+        <WhatsAppCheckoutBar
+          ownerWhatsAppNumber="918252568062"
+          items={waSelectedItems}
+          billAmount={waBillAmount}
+        />
+      </section>
+</div>
   )
 }
