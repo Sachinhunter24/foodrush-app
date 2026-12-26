@@ -2,17 +2,16 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { ArrowLeft, ShieldCheck, CheckCircle2 } from 'lucide-react'
+import { ArrowLeft, ShieldCheck } from 'lucide-react'
 
 export default function ProfileHelpPage() {
   const [feedback, setFeedback] = useState('')
-  const [sent, setSent] = useState(false)
+  const [notice, setNotice] = useState('')
 
   const handleFeedback = (e: React.FormEvent) => {
     e.preventDefault()
     if (!feedback.trim()) return
-    setSent(true)
-    setFeedback('')
+    setNotice('Feedback submission is not available yet. Please contact our kitchen desk for assistance.')
   }
 
   return (
@@ -32,7 +31,7 @@ export default function ProfileHelpPage() {
           </div>
           <div>
             <h1 className="text-lg font-extrabold text-gray-900">Support, Safety & Standards</h1>
-            <p className="text-xs text-gray-500">Masala Junction & FoodRush Kitchens</p>
+            <p className="text-xs text-gray-500">Masala Junction & Chakho Kitchens</p>
           </div>
         </div>
 
@@ -61,11 +60,10 @@ export default function ProfileHelpPage() {
             placeholder="Share your thoughts on food quality, delivery, or app experience..."
             className="w-full border border-gray-200 rounded-xl px-3.5 py-2.5 text-sm outline-none focus:border-black"
           />
-          {sent && (
-            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 bg-emerald-50 p-3 rounded-xl">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>Thank you! Your feedback has been recorded.</span>
-            </div>
+          {notice && (
+            <p role="status" className="text-xs font-semibold text-amber-700 bg-amber-50 p-3 rounded-xl">
+              {notice}
+            </p>
           )}
           <button
             type="submit"

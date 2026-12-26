@@ -23,7 +23,7 @@ export function applyThemeMode(mode: ThemeMode): ThemeMode {
       body.style.backgroundColor = '#f9fafb'
       body.style.color = '#111827'
     }
-    window.dispatchEvent(new CustomEvent('foodrush-theme-change', { detail: { mode } }))
+    window.dispatchEvent(new CustomEvent('chakho-theme-change', { detail: { mode } }))
   }
   return mode
 }
@@ -48,5 +48,5 @@ export function saveStoredAvatar(dataUrl: string) {
   } else {
     window.localStorage.removeItem(BRAND_CONFIG.storage.avatarUrl)
   }
-  window.dispatchEvent(new CustomEvent('foodrush-avatar-change', { detail: { avatar: dataUrl } }))
+  window.dispatchEvent(new CustomEvent('chakho-avatar-change', { detail: { avatar: dataUrl } }))
 }

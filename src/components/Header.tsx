@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { ShoppingBag, ClipboardList, UtensilsCrossed } from 'lucide-react'
 import { createClient } from '../../lib/supabase/client'
+import { useCartStore } from '../../lib/cartStore'
 import {
   applyThemeMode,
   getInitialLetter,
@@ -14,19 +15,17 @@ import {
 
 const supabase = createClient()
 const ACTIVE_STATUSES = [
-  'PLACED',
-  'ACCEPTED',
+  'CONFIRMED',
   'PREPARING',
-  'RIDER_ASSIGNED',
+  'READY_FOR_PICKUP',
   'OUT_FOR_DELIVERY',
-  'ON_THE_WAY',
-  'PICKED_UP',
 ]
 
 export default function Header() {
   const pathname = usePathname()
   const router = useRouter()
-  const [cartCount, setCartCount] = useState(0)
+  const cartCount = useCartStore((state) => state.getTotalItems())
+  const setCartUser = useCartStore((state) => state.setCartUser)
   const [hasActiveOrder, setHasActiveOrder] = useState(false)
   const [isLoggedIn, setIsLoggedIn] = useState(false)
   const [initial, setInitial] = useState('U')
@@ -37,20 +36,7 @@ export default function Header() {
     setAvatarUrl(getStoredAvatar())
 
     const onAvatarChange = () => setAvatarUrl(getStoredAvatar())
-    window.addEventListener('foodrush-avatar-change', onAvatarChange)
-
-    const updateCart = () => {
-      try {
-        const raw = localStorage.getItem('foodrush_cart') || '[]'
-        const items = JSON.parse(raw)
-        const total = Array.isArray(items)
-          ? items.reduce((sum: number, item: { quantity?: number }) => sum + (item.quantity || 1), 0)
-          : 0
-        setCartCount(total)
-      } catch {
-        setCartCount(0)
-      }
-    }
+    window.addEventListener('chakho-avatar-change', onAvatarChange)
 
     const syncUserAndOrders = async () => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -65,6 +51,7 @@ export default function Header() {
         if (error) return
 
         const user = data?.user ?? null
+        setCartUser(user?.id ?? null)
         setIsLoggedIn(Boolean(user))
         setInitial(getInitialLetter(user?.user_metadata?.full_name, user?.email))
 
@@ -83,45 +70,38 @@ export default function Header() {
           setInitial(getInitialLetter(profile?.full_name, user?.email))
         }
 
-        const { data: orders } = await supabase
-          .from('orders')
-          .select('id, status')
-          .eq('user_id', user.id)
-          .order('created_at', { ascending: false })
-          .limit(5)
-
-        const active = Array.isArray(orders)
-          ? orders.some(o => {
-              const st = String(o.status || '').toUpperCase()
-              return (
-                st !== 'DELIVERED' &&
-                st !== 'CANCELLED' &&
-                (ACTIVE_STATUSES.includes(st) || Boolean(st))
-              )
-            })
-          : false
-
-        setHasActiveOrder(active)
+        const { data: sessionData } = await supabase.auth.getSession()
+        const token = sessionData.session?.access_token
+        if (!token) {
+          setHasActiveOrder(false)
+          return
+        }
+        const response = await fetch('/api/orders/list?scope=customer', {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
+        })
+        if (!response.ok) return
+        const result = await response.json()
+        const orders = Array.isArray(result.orders) ? result.orders : []
+        setHasActiveOrder(orders.some((order: { status?: string }) =>
+          ACTIVE_STATUSES.includes(String(order.status || '').toUpperCase())
+        ))
       } catch {
         // Silent fallback on transient fetch/network error
       }
     }
 
-    updateCart()
     void syncUserAndOrders()
 
     const pollInterval = window.setInterval(() => {
       void syncUserAndOrders()
     }, 20000)
 
-    window.addEventListener('storage', updateCart)
-    window.addEventListener('cart-updated', updateCart)
-
     let channel: ReturnType<typeof supabase.channel> | null = null
     try {
       channel = supabase
         .channel('header-realtime-tracking')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'chakho_orders' }, () => {
           void syncUserAndOrders()
         })
         .subscribe()
@@ -133,6 +113,7 @@ export default function Header() {
     try {
       const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
         const u = session?.user ?? null
+        setCartUser(u?.id ?? null)
         setIsLoggedIn(Boolean(u))
         setInitial(getInitialLetter(u?.user_metadata?.full_name, u?.email))
         void syncUserAndOrders()
@@ -144,9 +125,7 @@ export default function Header() {
 
     return () => {
       window.clearInterval(pollInterval)
-      window.removeEventListener('foodrush-avatar-change', onAvatarChange)
-      window.removeEventListener('storage', updateCart)
-      window.removeEventListener('cart-updated', updateCart)
+      window.removeEventListener('chakho-avatar-change', onAvatarChange)
       if (channel) {
         try {
           void supabase.removeChannel(channel)
@@ -156,7 +135,7 @@ export default function Header() {
       }
       unsubscribeAuth()
     }
-  }, [pathname])
+  }, [pathname, setCartUser])
 
   const handleProfileClick = () => {
     if (isLoggedIn) {
@@ -175,27 +154,29 @@ export default function Header() {
           </div>
           <div className="leading-tight">
             <div className="font-extrabold text-base text-gray-900 dark:text-white">
-              Masala Junction
+              ✦ Chakho
             </div>
             <div className="text-[10px] font-semibold tracking-wider text-amber-600 uppercase">
-              FoodRush Kitchens
+              Chakho Kitchens
             </div>
           </div>
         </Link>
 
         <div className="flex items-center gap-2">
-          <Link
-            href="/cart"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gray-100 dark:bg-neutral-800 hover:bg-gray-200 dark:hover:bg-neutral-700 text-gray-900 dark:text-white text-xs font-bold transition"
-          >
-            <ShoppingBag className="w-4 h-4" />
-            <span>Cart</span>
-            {cartCount > 0 && (
-              <span className="ml-0.5 px-1.5 py-0.5 text-[11px] rounded-full bg-black dark:bg-amber-400 text-white dark:text-black">
-                {cartCount}
-              </span>
-            )}
-          </Link>
+          {!pathname.startsWith('/customer') && (
+            <Link
+              href="/cart"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gray-100 dark:bg-neutral-800 hover:bg-gray-200 dark:hover:bg-neutral-700 text-gray-900 dark:text-white text-xs font-bold transition"
+            >
+              <ShoppingBag className="w-4 h-4" />
+              <span>Cart</span>
+              {cartCount > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 text-[11px] rounded-full bg-black dark:bg-amber-400 text-white dark:text-black">
+                  {cartCount}
+                </span>
+              )}
+            </Link>
+          )}
 
           <Link
             href="/orders"

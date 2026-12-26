@@ -17,10 +17,41 @@ export default function LoginPage() {
   const [infoMsg, setInfoMsg] = useState('')
 
   useEffect(() => {
+    const callbackError = new URLSearchParams(window.location.search).get('error')
+    if (callbackError === 'oauth_callback' || callbackError === 'oauth_exchange') {
+      setErrorMsg('Google login complete nahi hua. Please dobara try karo.')
+    }
+
     supabase.auth.getUser().then(({ data: { user } }) => {
       if (user) router.push('/')
     })
   }, [router])
+
+  const getNextPath = () => {
+    const next = new URLSearchParams(window.location.search).get('next')
+    return next && next.startsWith('/') && !next.startsWith('//')
+      ? next
+      : '/'
+  }
+
+  const handleGoogleLogin = async () => {
+    setErrorMsg('')
+    setInfoMsg('')
+    setLoading(true)
+
+    const callbackUrl = new URL('/auth/callback', window.location.origin)
+    callbackUrl.searchParams.set('next', getNextPath())
+
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: callbackUrl.toString() },
+    })
+
+    if (error) {
+      setLoading(false)
+      setErrorMsg(error.message)
+    }
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -37,6 +68,9 @@ export default function LoginPage() {
       const { data, error } = await supabase.auth.signUp({
         email: email.trim(),
         password,
+        options: {
+          emailRedirectTo: `${window.location.origin}/auth/callback`,
+        },
       })
       setLoading(false)
       if (error) {
@@ -44,7 +78,7 @@ export default function LoginPage() {
         return
       }
       if (data.session) {
-        router.push('/')
+        router.push(getNextPath())
         router.refresh()
       } else {
         setInfoMsg('Account ban gaya! Agar Confirm email ON hai toh inbox check karo, warna ab Login par switch karke login karo.')
@@ -62,7 +96,7 @@ export default function LoginPage() {
       setErrorMsg(error.message)
       return
     }
-    router.push('/')
+    router.push(getNextPath())
     router.refresh()
   }
 
@@ -80,6 +114,18 @@ export default function LoginPage() {
             ? 'Apne email aur password se Masala Junction mein login karo.'
             : 'Naya customer account banao aur turant order place karo.'}
         </p>
+
+        <button
+          type="button"
+          onClick={handleGoogleLogin}
+          disabled={loading}
+          className="w-full flex items-center justify-center gap-3 border border-gray-200 hover:bg-gray-50 text-gray-800 font-bold py-3 rounded-xl text-sm transition mb-4 disabled:opacity-50"
+        >
+          <span className="font-extrabold text-base">G</span>
+          Continue with Google
+        </button>
+
+        <div className="text-center text-xs text-gray-400 mb-4">OR CONTINUE WITH EMAIL</div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="flex items-center border border-gray-200 rounded-xl px-3.5 py-2.5 bg-gray-50/50 focus-within:border-black focus-within:bg-white">

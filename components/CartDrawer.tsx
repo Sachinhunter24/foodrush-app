@@ -10,7 +10,7 @@ interface Props {
 }
 
 export default function CartDrawer({ isOpen, onClose }: Props) {
-  const { items, increaseQuantity, decreaseQuantity, removeItem, getTotalPrice } = useCartStore()
+  const { items, increaseQuantity, decreaseQuantity, removeItem, getTotalPrice, getTotalItems } = useCartStore()
 
   return (
     <>
@@ -29,7 +29,7 @@ export default function CartDrawer({ isOpen, onClose }: Props) {
         <div className="flex items-center justify-between p-5 border-b border-gray-100">
           <h2 className="text-base font-bold text-gray-900 flex items-center gap-2">
             <ShoppingBag className="w-4 h-4" />
-            Your Cart ({items.length})
+            Your Cart ({getTotalItems()})
           </h2>
           <button
             type="button"
@@ -68,7 +68,9 @@ export default function CartDrawer({ isOpen, onClose }: Props) {
                   <button
                     type="button"
                     onClick={() => increaseQuantity(item.product.id)}
-                    className="w-7 h-7 rounded-lg bg-gray-200 hover:bg-gray-300 flex items-center justify-center"
+                    disabled={item.quantity >= 20}
+                    className="w-7 h-7 rounded-lg bg-gray-200 hover:bg-gray-300 flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
+                    aria-label={item.quantity >= 20 ? "Maximum 20 items reached" : "Increase quantity"}
                   >
                     <Plus className="w-3 h-3" />
                   </button>

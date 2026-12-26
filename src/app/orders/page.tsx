@@ -1,563 +1,389 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
-import {
-  CheckCircle2,
-  ChefHat,
-  Bike,
-  PhoneCall,
-  MessageSquare,
-  Send,
-  Navigation,
-} from 'lucide-react'
-import { createClient } from '../../../lib/supabase/client'
+import { createBrowserClient } from '@supabase/ssr'
 
-interface OrderItemSummary {
-  id?: string
-  name: string
-  price: number
-  quantity: number
-}
-
-interface AddressObject {
-  lat?: number | null
-  lng?: number | null
-  area?: string | null
-  road?: string | null
-  upi_ref?: string | null
-  full_address?: string | null
-}
-
-interface OrderRecord {
+type Order = {
   id: string
-  order_code?: string | null
-  created_at: string
-  status?: string | null
-  kitchen_status?: string | null
-  rider_status?: string | null
-  items?: OrderItemSummary[] | null
-  total_amount?: number | string | null
-  payment_mode?: unknown
-  delivery_address?: unknown
-  delivery_area?: unknown
-  rider_name?: unknown
-  rider_phone?: unknown
-  rider_origin?: unknown
+  order_number?: string
+  order_code?: string
+  customer_name?: string
+  grand_total?: number | string
+  total_amount?: number | string
+  payment_method?: string
+  payment_status?: string
+  order_status?: string
+  status?: string
+  created_at?: string
+  updated_at?: string
+  delivered_at?: string
+  address?: any
+  delivery_address?: any
+  items?: any
+  order_items?: any
+  [key: string]: any
 }
 
-interface OrderMessage {
-  id: string
-  order_id: string
-  sender_role: string
-  message: string
-  created_at: string
+const money = (value: any) =>
+  `₹${Number(value || 0).toLocaleString('en-IN', {
+    maximumFractionDigits: 2,
+  })}`
+
+const dateText = (value?: string) => {
+  if (!value) return 'Date unavailable'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return 'Date unavailable'
+  return date.toLocaleString('en-IN', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  })
 }
 
-const supabase = createClient()
+const orderStatus = (order: Order) =>
+  String(order.order_status || order.status || 'PROCESSING').toUpperCase()
 
-function safeText(val: unknown, fallback = ''): string {
-  if (val === null || val === undefined) return fallback
-  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
-    const str = String(val).trim()
-    // Strip any raw lat/lng coordinate pairs if present in text
-    return str.replace(/\(?\s*-?\d{1,2}\.\d{3,},\s*-?\d{1,3}\.\d{3,}\s*\)?/g, '').trim() || fallback
-  }
-  if (typeof val === 'object') {
-    const obj = val as AddressObject & Record<string, unknown>
-    for (const key of ['full_address', 'area', 'road', 'upi_ref']) {
-      const candidate = obj[key]
-      if (typeof candidate === 'string' && candidate.trim()) {
-        return candidate.trim()
-      }
-    }
+const paymentStatus = (order: Order) =>
+  String(order.payment_status || 'PENDING').toUpperCase()
+
+const getItems = (order: Order): any[] => {
+  const value = order.items || order.order_items || []
+
+  if (Array.isArray(value)) return value
+
+  if (typeof value === 'string') {
     try {
-      const readable = Object.entries(obj)
-        .filter(([k, v]) => !['lat', 'lng', 'latitude', 'longitude'].includes(k) && (typeof v === 'string' || typeof v === 'number'))
-        .map(([, v]) => String(v).trim())
-        .filter(Boolean)
-      if (readable.length > 0) return readable.join(', ')
+      const parsed = JSON.parse(value)
+      return Array.isArray(parsed) ? parsed : []
     } catch {
-      return fallback
+      return []
     }
   }
-  return fallback
+
+  return []
 }
 
-function getAreaLabel(addressText: string, areaField?: unknown): string {
-  const explicitArea = safeText(areaField)
-  if (explicitArea) return explicitArea
-  const parts = addressText
-    .split(',')
-    .map(p => p.trim())
-    .filter(Boolean)
-  if (parts.length >= 2) return parts.slice(-2).join(', ')
-  return addressText || 'Delivery Area'
+const getAddress = (order: Order) => {
+  const address = order.address || order.delivery_address
+
+  if (!address) return 'Delivery address unavailable'
+  if (typeof address === 'string') return address
+
+  return [
+    address.addressLine1,
+    address.address_line1,
+    address.address,
+    address.landmark,
+    address.city,
+    address.state,
+    address.pincode,
+  ].filter(Boolean).join(', ') || 'Delivery address unavailable'
+}
+
+function statusDescription(status: string) {
+  if (status === 'DELIVERED') return 'Your order has been delivered.'
+  if (status === 'CANCELLED') return 'This order has been cancelled.'
+  if (status === 'PENDING_PAYMENT') return 'Waiting for payment verification.'
+  if (status === 'CONFIRMED') return 'Your order has been confirmed.'
+  if (status === 'PREPARING') return 'Your food is being prepared.'
+  if (status === 'READY_FOR_PICKUP' || status === 'READY') return 'Your order is ready for pickup.'
+  if (status === 'OUT_FOR_DELIVERY') return 'Your order is on its way.'
+  return 'Your order is being processed.'
 }
 
 export default function OrdersPage() {
-  const [orders, setOrders] = useState<OrderRecord[]>([])
+  const [orders, setOrders] = useState<Order[]>([])
   const [loading, setLoading] = useState(true)
-  const [activeChatOrderId, setActiveChatOrderId] = useState<string | null>(null)
-  const [messagesByOrder, setMessagesByOrder] = useState<Record<string, OrderMessage[]>>({})
-  const [draftMessage, setDraftMessage] = useState('')
-  const [sendingMsg, setSendingMsg] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState('')
+  const [session, setSession] = useState<any>(null)
 
-  const fetchOrders = async () => {
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) {
-      setOrders([])
-      setLoading(false)
-      return
-    }
+  const supabase = useMemo(() => {
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+    const key =
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 
-    const { data } = await supabase
-      .from('orders')
-      .select('*')
-      .eq('user_id', user.id)
-      .order('created_at', { ascending: false })
+    if (!url || !key) return null
 
-    if (Array.isArray(data)) {
-      setOrders(data as OrderRecord[])
-      if (data.length > 0 && !activeChatOrderId) {
-        setActiveChatOrderId(data[0].id)
-      }
-    }
-    setLoading(false)
-  }
-
-  const fetchMessages = async (orderId: string) => {
-    const { data } = await supabase
-      .from('order_messages')
-      .select('*')
-      .eq('order_id', orderId)
-      .order('created_at', { ascending: true })
-
-    if (Array.isArray(data)) {
-      setMessagesByOrder(prev => ({ ...prev, [orderId]: data as OrderMessage[] }))
-    }
-  }
-
-  useEffect(() => {
-    fetchOrders()
-
-    const orderChannel = supabase
-      .channel('live-orders-tracker')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
-        fetchOrders()
-      })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'order_messages' }, payload => {
-        const msg = payload.new as OrderMessage
-        if (msg?.order_id) {
-          setMessagesByOrder(prev => ({
-            ...prev,
-            [msg.order_id]: [...(prev[msg.order_id] || []), msg],
-          }))
-        }
-      })
-      .subscribe()
-
-    return () => {
-      supabase.removeChannel(orderChannel)
+    try {
+      return createBrowserClient(url, key)
+    } catch {
+      return null
     }
   }, [])
 
-  useEffect(() => {
-    if (activeChatOrderId) {
-      fetchMessages(activeChatOrderId)
-    }
-  }, [activeChatOrderId])
+  const loadOrders = useCallback(async () => {
+    setRefreshing(true)
+    setError('')
 
-  const handleSendMessage = async (orderId: string, e: React.FormEvent) => {
-    e.preventDefault()
-    if (!draftMessage.trim()) return
-    setSendingMsg(true)
+    try {
+      if (!supabase) {
+        throw new Error('Supabase configuration is missing. Please configure your public environment variables.')
+      }
 
-    const { data, error } = await supabase
-      .from('order_messages')
-      .insert({
-        order_id: orderId,
-        sender_role: 'CUSTOMER',
-        message: draftMessage.trim(),
+      const { data, error: authError } = await supabase.auth.getSession()
+
+      if (authError) throw authError
+
+      const currentSession = data.session
+      setSession(currentSession)
+
+      if (!currentSession?.access_token) {
+        setOrders([])
+        throw new Error('Please log in to view your order history.')
+      }
+
+      const response = await fetch('/api/orders/list?scope=customer', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${currentSession.access_token}`,
+          'Content-Type': 'application/json',
+        },
+        cache: 'no-store',
       })
-      .select()
-      .single()
 
-    setSendingMsg(false)
-    if (!error && data) {
-      setMessagesByOrder(prev => ({
-        ...prev,
-        [orderId]: [...(prev[orderId] || []), data as OrderMessage],
-      }))
-      setDraftMessage('')
+      const result = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(result.error || result.message || 'Unable to retrieve your orders.')
+      }
+
+      const rows = Array.isArray(result)
+        ? result
+        : Array.isArray(result.orders)
+          ? result.orders
+          : Array.isArray(result.data)
+            ? result.data
+            : Array.isArray(result.data?.orders)
+              ? result.data.orders
+              : []
+
+      rows.sort((a: Order, b: Order) => {
+        const active = (order: Order) => {
+          const status = orderStatus(order)
+          return status !== 'DELIVERED' && status !== 'CANCELLED'
+        }
+        if (active(a) !== active(b)) return active(a) ? -1 : 1
+        return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+      })
+      setOrders(rows)
+    } catch (err: any) {
+      setError(err?.message || 'Something went wrong while loading orders.')
+    } finally {
+      setLoading(false)
+      setRefreshing(false)
     }
-  }
+  }, [supabase])
 
-  if (loading) {
-    return (
-      <div className="max-w-3xl mx-auto px-4 py-12 text-sm text-gray-500">
-        Loading your orders...
-      </div>
-    )
-  }
+  useEffect(() => {
+    loadOrders()
+    const timer = window.setInterval(() => loadOrders(), 20000)
+    return () => window.clearInterval(timer)
+  }, [loadOrders])
 
-  if (orders.length === 0) {
-    return (
-      <div className="max-w-2xl mx-auto px-4 py-16 text-center space-y-4">
-        <h1 className="text-2xl font-extrabold text-gray-900">No orders yet</h1>
-        <p className="text-sm text-gray-500">
-          Place an order from the menu to track kitchen preparation and live delivery updates here.
-        </p>
-        <Link
-          href="/"
-          className="inline-block bg-black text-white text-sm font-bold px-5 py-3 rounded-xl"
-        >
-          Explore Menu
-        </Link>
-      </div>
-    )
-  }
 
   return (
-    <div className="max-w-3xl mx-auto px-4 py-8 space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-extrabold text-gray-900">Your Orders</h1>
-          <p className="text-xs text-gray-500 mt-0.5">
-            Track kitchen preparation, rider assignment, and delivery route progress.
-          </p>
-        </div>
-        <Link href="/" className="text-xs font-bold text-gray-700 hover:text-black">
-          Back to Menu
-        </Link>
-      </div>
+    <main className="min-h-screen bg-slate-950 text-slate-100">
+      <div className="mx-auto max-w-5xl px-4 py-7 sm:px-6">
 
-      {orders.map((order, idx) => {
-        const rawStatus = safeText(order.status, 'PLACED').toUpperCase()
-        const kitchenStatusText = safeText(order.kitchen_status).toUpperCase()
-        const riderStatusText = safeText(order.rider_status).toUpperCase()
+        <header className="mb-7 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-bold tracking-widest text-orange-400">
+              CHAKHO
+            </p>
+            <h1 className="mt-1 text-3xl font-bold">My Orders</h1>
+            <p className="mt-1 text-sm text-slate-400">
+              Your order history and delivery updates
+            </p>
+          </div>
 
-        const isKitchenPreparing =
-          kitchenStatusText === 'PREPARING' ||
-          kitchenStatusText === 'ACCEPTED' ||
-          rawStatus === 'PREPARING' ||
-          rawStatus === 'ACCEPTED'
+          <div className="flex flex-wrap gap-2">
+            <Link
+              href="/track"
+              className="rounded-xl border border-orange-500/50 px-4 py-2 text-sm font-semibold text-orange-400 hover:bg-orange-950/30"
+            >
+              Live tracking
+            </Link>
+            <button
+              onClick={loadOrders}
+              disabled={refreshing}
+              className="rounded-xl border border-slate-700 px-4 py-2 text-sm font-semibold hover:bg-slate-900 disabled:opacity-50"
+            >
+              {refreshing ? 'Refreshing…' : '↻ Refresh'}
+            </button>
+            <Link
+              href="/customer"
+              className="rounded-xl bg-orange-500 px-4 py-2 text-sm font-bold text-white hover:bg-orange-400"
+            >
+              Order food
+            </Link>
+          </div>
+        </header>
 
-        const riderNameText = safeText(order.rider_name)
-        const isRiderAssigned =
-          Boolean(riderNameText) ||
-          riderStatusText === 'ASSIGNED' ||
-          riderStatusText === 'PICKED_UP' ||
-          riderStatusText === 'OUT_FOR_DELIVERY' ||
-          rawStatus === 'RIDER_ASSIGNED' ||
-          rawStatus === 'OUT_FOR_DELIVERY' ||
-          rawStatus === 'DELIVERED'
-
-        const displayCode =
-          safeText(order.order_code) || `#${safeText(order.id).slice(0, 8).toUpperCase()}`
-        const riderName = riderNameText || 'Delivery Partner'
-        const riderPhone = safeText(order.rider_phone, '+918252568062')
-        const riderOrigin = safeText(order.rider_origin, 'Rider Pickup')
-        const deliveryAddrText = safeText(
-          order.delivery_address,
-          'Delivery area saved with order'
-        )
-        const customerAreaLabel = getAreaLabel(deliveryAddrText, order.delivery_area)
-        const paymentModeText = safeText(order.payment_mode, 'COD')
-        const totalAmountNum = Number(order.total_amount) || 0
-        const parsedItems: OrderItemSummary[] = Array.isArray(order.items) ? order.items : []
-        const orderMsgs = messagesByOrder[order.id] || []
-        const isChatOpen = activeChatOrderId === order.id
-
-        const markerLeft =
-          rawStatus === 'DELIVERED'
-            ? '88%'
-            : rawStatus === 'OUT_FOR_DELIVERY' || riderStatusText === 'OUT_FOR_DELIVERY'
-            ? '72%'
-            : isRiderAssigned
-            ? '48%'
-            : isKitchenPreparing
-            ? '30%'
-            : '14%'
-
-        return (
-          <div
-            key={safeText(order.id, String(idx))}
-            className="bg-white rounded-3xl border border-gray-100 p-6 shadow-sm space-y-6"
-          >
-            {idx === 0 && (
-              <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900">
-                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                <div className="text-xs sm:text-sm font-semibold">
-                  Order <span className="font-extrabold">{displayCode}</span> has been placed.
-                </div>
+        {error && (
+          <div className="mb-5 rounded-xl border border-amber-500/30 bg-amber-950/30 p-4 text-sm text-amber-200">
+            {error}
+            {!session && (
+              <div className="mt-3">
+                <Link href="/login" className="font-bold underline">
+                  Go to login
+                </Link>
               </div>
             )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-4">
-              <div>
-                <div className="font-extrabold text-base text-gray-900">{displayCode}</div>
-                <div className="text-xs text-gray-500">
-                  {order.created_at
-                    ? new Date(order.created_at).toLocaleString('en-IN', {
-                        day: '2-digit',
-                        month: 'short',
-                        year: 'numeric',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })
-                    : ''}
-                </div>
-              </div>
-              <span className="px-3 py-1 rounded-full text-xs font-extrabold bg-amber-100 text-amber-900">
-                {rawStatus === 'DELIVERED'
-                  ? 'Delivered'
-                  : rawStatus === 'OUT_FOR_DELIVERY'
-                  ? 'Out for Delivery'
-                  : isRiderAssigned
-                  ? 'Rider has assigned'
-                  : isKitchenPreparing
-                  ? 'Restaurant Preparing'
-                  : 'Order Placed'}
-              </span>
-            </div>
-
-            {/* Independent Kitchen & Rider Statuses */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div
-                className={`p-3.5 rounded-2xl border flex items-center justify-between ${
-                  isKitchenPreparing
-                    ? 'bg-amber-50/70 border-amber-300 text-amber-950'
-                    : 'bg-gray-50 border-gray-200 text-gray-700'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <ChefHat className="w-4 h-4 shrink-0" />
-                  <div>
-                    <div className="text-[11px] font-bold uppercase tracking-wider opacity-70">
-                      Kitchen Status
-                    </div>
-                    <div className="text-xs font-extrabold">
-                      {isKitchenPreparing ? 'Restaurant Preparing' : 'Order Received'}
-                    </div>
-                  </div>
-                </div>
-                <span
-                  className={`w-2.5 h-2.5 rounded-full ${
-                    isKitchenPreparing ? 'bg-amber-500 animate-pulse' : 'bg-gray-300'
-                  }`}
-                />
-              </div>
-
-              <div
-                className={`p-3.5 rounded-2xl border flex items-center justify-between ${
-                  isRiderAssigned
-                    ? 'bg-emerald-50/70 border-emerald-300 text-emerald-950'
-                    : 'bg-gray-50 border-gray-200 text-gray-700'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <Bike className="w-4 h-4 shrink-0" />
-                  <div>
-                    <div className="text-[11px] font-bold uppercase tracking-wider opacity-70">
-                      Rider Status
-                    </div>
-                    <div className="text-xs font-extrabold">
-                      {isRiderAssigned ? 'Rider has assigned' : 'Waiting for rider'}
-                    </div>
-                  </div>
-                </div>
-                <span
-                  className={`w-2.5 h-2.5 rounded-full ${
-                    isRiderAssigned ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'
-                  }`}
-                />
-              </div>
-            </div>
-
-            {/* Rider Contact & In-App Message with Red/Green Readiness Dot */}
-            <div className="p-4 rounded-2xl bg-gray-50 border border-gray-200 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-black text-amber-400 flex items-center justify-center">
-                    <Bike className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="text-xs font-bold uppercase tracking-wider text-gray-400">
-                      {isRiderAssigned ? 'Rider has assigned' : 'Waiting for rider'}
-                    </div>
-                    <div className="text-sm font-extrabold text-gray-900">
-                      {isRiderAssigned
-                        ? `${riderName} is assigned to your order`
-                        : 'Waiting for rider assignment'}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <span
-                    aria-label={isRiderAssigned ? 'Rider available' : 'Waiting for rider'}
-                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                      isRiderAssigned ? 'bg-emerald-500' : 'bg-rose-500'
-                    }`}
-                  />
- <a
-                    href={`tel:${riderPhone}`}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black text-white text-xs font-bold hover:bg-gray-800 transition"
-                  >
-                    <PhoneCall className="w-3.5 h-3.5" />
-                    <span>Call Rider</span>
-                  </a>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveChatOrderId(isChatOpen ? null : order.id)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-gray-300 text-gray-900 text-xs font-bold hover:bg-gray-100 transition"
-                  >
-                    <MessageSquare className="w-3.5 h-3.5" />
-                    <span>Message</span>
-                  </button>
-                </div>
-              </div>
-
-              {isChatOpen && (
-                <div className="pt-3 border-t border-gray-200 space-y-3">
-                  <div className="max-h-40 overflow-y-auto space-y-2 pr-1">
-                    {orderMsgs.length === 0 ? (
-                      <p className="text-xs text-gray-500">
-                        Send a quick message regarding delivery instructions or road landmark.
-                      </p>
-                    ) : (
-                      orderMsgs.map(m => (
-                        <div
-                          key={m.id}
-                          className="bg-white border border-gray-200 rounded-xl px-3 py-2 text-xs text-gray-800"
-                        >
-                          <span className="font-bold text-gray-900 mr-1.5">You:</span>
-                          <span>{safeText(m.message)}</span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-
-                  <form onSubmit={e => handleSendMessage(order.id, e)} className="flex gap-2">
-                    <input
-                      type="text"
-                      placeholder="Write a message to your rider..."
-                      value={draftMessage}
-                      onChange={e => setDraftMessage(e.target.value)}
-                      className="flex-1 bg-white border border-gray-200 rounded-xl px-3 py-2 text-xs outline-none focus:border-black"
-                    />
-                    <button
-                      type="submit"
-                      disabled={sendingMsg}
-                      className="inline-flex items-center gap-1 bg-black text-white text-xs font-bold px-3.5 py-2 rounded-xl hover:bg-gray-800"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>Send</span>
-                    </button>
-                  </form>
-                </div>
-              )}
-            </div>
-
-            {/* Square Route Board: Rider -> Restaurant -> Customer Area/Road */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-gray-400">
-                  Live Rider Location
-                </span>
-                <span
-                  className={`text-xs font-semibold ${
-                    isRiderAssigned ? 'text-emerald-700' : 'text-amber-700'
-                  }`}
-                >
-                  {isRiderAssigned ? 'Rider has assigned' : 'Waiting for rider'}
-                </span>
-              </div>
-
-              <div className="w-full max-w-sm mx-auto aspect-square rounded-2xl border border-gray-200 bg-gradient-to-br from-slate-50 via-amber-50/40 to-emerald-50/50 p-4 flex flex-col justify-between relative overflow-hidden">
-                {/* Waypoint Pills: Rider Origin -> Masala Junction -> Customer Area/Road */}
-                <div className="grid grid-cols-3 gap-1.5 text-[10px] font-bold text-gray-700 z-10">
-                  <div className="bg-white/95 px-2 py-1.5 rounded-lg border border-gray-200 truncate text-center">
-                    {riderOrigin}
-                  </div>
-                  <div className="bg-white/95 px-2 py-1.5 rounded-lg border border-gray-200 truncate text-center">
-                    Masala Junction
-                  </div>
-                  <div className="bg-white/95 px-2 py-1.5 rounded-lg border border-gray-200 truncate text-center">
-                    {customerAreaLabel}
-                  </div>
-                </div>
-
-                {/* Connected Route Line: Rider -> Restaurant -> Delivery Road/Area */}
-                <div className="my-auto px-3 z-10 space-y-3">
-                  <div className="relative flex items-center justify-between">
-                    <span className="w-3 h-3 rounded-full bg-slate-800 border-2 border-white shadow z-10" />
-                    <span className="w-3 h-3 rounded-full bg-amber-500 border-2 border-white shadow z-10" />
-                    <span className="w-3 h-3 rounded-full bg-emerald-600 border-2 border-white shadow z-10" />
-
-                    <div className="absolute left-1.5 right-1.5 h-1.5 bg-gray-200 rounded-full -z-0">
-                      <div
-                        className="h-1.5 bg-emerald-500 rounded-full transition-all duration-500"
-                        style={{ width: markerLeft }}
-                      />
-                    </div>
-
-                    <div
-                      className="absolute -top-4 -translate-x-1/2 transition-all duration-500 z-20"
-                      style={{ left: markerLeft }}
-                    >
-                      <div className="w-9 h-9 rounded-full bg-black text-amber-400 border-2 border-white shadow-md flex items-center justify-center">
-                        <Navigation className="w-4 h-4" />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex justify-between text-[10px] font-semibold text-gray-500 px-0.5">
-                    <span>Rider</span>
-                    <span>Restaurant</span>
-                    <span className="truncate max-w-[95px] text-right">{customerAreaLabel}</span>
-                  </div>
-                </div>
-
-                {/* Area / Road Overview Card (No raw lat/lng) */}
-                <div className="bg-white/95 border border-gray-200 rounded-xl p-3 text-xs z-10">
-                  <div className="font-bold text-gray-900">
-                    {isRiderAssigned
-                      ? `Route active via Masala Junction to ${customerAreaLabel}`
-                      : 'Waiting for rider to begin route tracking'}
-                  </div>
-                  <div className="text-gray-500 truncate mt-0.5">{deliveryAddrText}</div>
-                </div>
-              </div>
-            </div>
-
-            {/* Items & Total */}
-            <div className="pt-3 border-t border-gray-100 space-y-2 text-sm">
-              {parsedItems.map((item, i) => {
-                const qty = Number(item.quantity) || 1
-                const price = Number(item.price) || 0
-                return (
-                  <div
-                    key={`${safeText(item.name, 'item')}-${i}`}
-                    className="flex justify-between text-gray-700"
-                  >
-                    <span>
-                      {safeText(item.name)} × {qty}
-                    </span>
-                    <span className="font-semibold">₹{price * qty}</span>
-                  </div>
-                )
-              })}
-              <div className="flex justify-between items-center pt-2 border-t border-gray-100 font-extrabold text-gray-900">
-                <span className="text-xs uppercase text-gray-500">{paymentModeText}</span>
-                <span>Total: ₹{totalAmountNum}</span>
-              </div>
-            </div>
           </div>
-        )
-      })}
-    </div>
+        )}
+
+        {loading ? (
+          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-10 text-center text-slate-400">
+            Loading your order history…
+          </div>
+        ) : !error && orders.length === 0 ? (
+          <div className="rounded-2xl border border-slate-800 bg-slate-900 px-5 py-12 text-center">
+            <div className="text-4xl">🍽️</div>
+            <h2 className="mt-4 text-xl font-bold">No orders yet</h2>
+            <p className="mt-2 text-sm text-slate-400">
+              Your placed orders will appear here.
+            </p>
+            <Link
+              href="/customer"
+              className="mt-5 inline-block rounded-xl bg-orange-500 px-5 py-3 font-bold text-white"
+            >
+              Explore menu
+            </Link>
+          </div>
+        ) : (
+          <section className="space-y-4">
+            {orders.map((order) => {
+              const status = orderStatus(order)
+              const payment = paymentStatus(order)
+              const items = getItems(order)
+              const delivered = status === 'DELIVERED'
+              const cancelled = status === 'CANCELLED'
+
+              return (
+                <article
+                  key={order.id}
+                  className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 p-4 sm:p-5">
+                    <div>
+                      <p className="text-xs font-bold tracking-wider text-orange-400">
+                        ORDER {order.order_code || order.order_number || order.id}
+                      </p>
+                      <p className="mt-1 text-sm text-slate-400">
+                        {dateText(order.created_at)}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      <span className={`rounded-full px-3 py-1 text-xs font-bold ${
+                        delivered
+                          ? 'bg-emerald-900/60 text-emerald-300'
+                          : cancelled
+                            ? 'bg-red-900/60 text-red-300'
+                            : 'bg-blue-900/60 text-blue-300'
+                      }`}>
+                        {status.replaceAll('_', ' ')}
+                      </span>
+                      <span className={`rounded-full px-3 py-1 text-xs font-bold ${
+                        payment === 'PAID'
+                          ? 'bg-emerald-900/60 text-emerald-300'
+                          : 'bg-amber-900/60 text-amber-300'
+                      }`}>
+                        {payment}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-5 p-4 sm:grid-cols-2 sm:p-5">
+                    <div>
+                      <p className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Order summary
+                      </p>
+
+                      {items.length ? (
+                        <div className="space-y-2">
+                          {items.map((item, index) => (
+                            <div
+                              key={item.id || item.item_id || index}
+                              className="flex justify-between gap-3 text-sm"
+                            >
+                              <span className="text-slate-300">
+                                {item.name || item.title || item.item_name || 'Food item'}
+                                {' '}× {item.quantity || item.qty || 1}
+                              </span>
+                              <span className="font-medium">
+                                {money(
+                                  item.total ??
+                                  Number(item.price || 0) * Number(item.quantity || item.qty || 1)
+                                )}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-sm text-slate-500">
+                          Item details unavailable.
+                        </p>
+                      )}
+
+                      <p className="mt-4 text-sm text-slate-400">
+                        Payment method: {String(order.payment_method || 'Not available').toUpperCase()}
+                      </p>
+                    </div>
+
+                    <div>
+                      <p className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Delivery address
+                      </p>
+                      <p className="text-sm leading-6 text-slate-300">
+                        {getAddress(order)}
+                      </p>
+
+                      <p className="mt-4 text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Order total
+                      </p>
+                      <p className="mt-1 text-2xl font-bold text-orange-400">
+                        {money(order.grand_total ?? order.total_amount)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="border-t border-slate-800 bg-slate-950/50 p-4 sm:px-5">
+                    <p className="text-sm font-semibold">
+                      {statusDescription(status)}
+                    </p>
+                    {delivered && order.delivered_at && (
+                      <p className="mt-1 text-xs text-slate-400">
+                        Delivered on {dateText(order.delivered_at)}
+                      </p>
+                    )}
+                    {payment !== 'PAID' && !cancelled && (
+                      <p className="mt-2 text-xs text-amber-300">
+                        Payment is not yet confirmed. Do not treat this order as paid until verification is complete.
+                      </p>
+                    )}
+                    <div className="mt-4 border-t border-slate-800 pt-3">
+                      <Link
+                        href={`/orders/${order.id}`}
+                        className="inline-flex items-center gap-2 text-sm font-bold text-orange-400 hover:text-orange-300"
+                      >
+                        View Order Details →
+                      </Link>
+                    </div>
+                  </div>
+                </article>
+              )
+            })}
+          </section>
+        )}
+
+        <footer className="mt-8 flex flex-wrap justify-between gap-3 border-t border-slate-800 pt-5 text-xs text-slate-500">
+          <span>Chakho • Customer order history</span>
+
+        </footer>
+      </div>
+    </main>
   )
 }

@@ -94,8 +94,9 @@ export default function ProductCard({ product }: Props) {
             <button
               type="button"
               onClick={() => addItem(product)}
-              className="p-1.5 hover:bg-white/15 rounded-lg transition"
-              aria-label="Increase quantity"
+              disabled={cartItem.quantity >= 20}
+              className="p-1.5 hover:bg-white/15 rounded-lg transition disabled:opacity-40 disabled:cursor-not-allowed"
+              aria-label={cartItem.quantity >= 20 ? "Maximum 20 items reached" : "Increase quantity"}
             >
               <Plus className="w-3.5 h-3.5" />
             </button>

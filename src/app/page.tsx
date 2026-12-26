@@ -1,11 +1,12 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { useCartStore } from '../../lib/cartStore'
 import { createClient } from '../../lib/supabase/client'
 import { MenuItem, Restaurant } from '../../types/index'
 import ProductCard from '../../components/ProductCard'
 import { Search, Utensils, Sparkles, Clock, ShieldCheck, Store } from 'lucide-react'
-import WhatsAppCheckoutBar, { type OrderLineItem } from '@/components/WhatsAppCheckoutBar'
 
 const supabase = createClient()
 
@@ -17,123 +18,96 @@ const FALLBACK_RESTAURANT: Restaurant = {
   description: 'Fresh Idli, Dosa, Vada, Upma aur signature combos.',
   is_pure_veg: true,
   is_active: true,
-  delivery_fee: 20,
+  delivery_fee: 30,
   free_delivery_above: 99,
   prep_time_mins: 25,
 }
 
-
-const DEFAULT_FOOD_PHOTO =
-  'https://images.unsplash.com/photo-1546833999-b9f581a1996d?auto=format&fit=crop&w=600&q=80'
-
-function getMenuItemPhoto(item: any, customMap?: Record<string, string>): string {
-  const key = String(item?.id ?? item?.name ?? '')
-  if (customMap && key && customMap[key]) {
-    return customMap[key]
-  }
-  const direct =
-    item?.image_url ||
-    item?.image ||
-    item?.photo_url ||
-    item?.photo ||
-    item?.thumbnail_url ||
-    item?.img_url
-  if (typeof direct === 'string' && direct.trim().length > 0) {
-    return direct.trim()
-  }
-  return DEFAULT_FOOD_PHOTO
-}
-
 export default function HomePage() {
+  const router = useRouter()
+  const cartItems = useCartStore((state) => state.items)
+  const setCartUser = useCartStore((state) => state.setCartUser)
+  const cartCount = cartItems.reduce((sum, item) => sum + item.quantity, 0)
+  const cartTotal = cartItems.reduce(
+    (sum, item) => sum + Number(item.product.price) * item.quantity,
+    0
+  )
   const [items, setItems] = useState<MenuItem[]>([])
-
-  const [customPhotos, setCustomPhotos] = useState<Record<string, string>>({})
-  const handleItemPhotoPick = (itemKey: string, file?: File) => {
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setCustomPhotos(prev => {
-          const next = { ...prev, [itemKey]: reader.result as string }
-          try {
-            localStorage.setItem('chakho_item_photos_v1', JSON.stringify(next))
-          } catch {}
-          return next
-        })
-      }
-    }
-    reader.readAsDataURL(file)
-  }
-
-  const [waQtyMap, setWaQtyMap] = useState<Record<string, number>>({})
-  const updateWaQty = (id: string, delta: number) => {
-    setWaQtyMap(prev => {
-      const next = Math.max(0, (prev[id] || 0) + delta)
-      const copy = { ...prev }
-      if (next === 0) delete copy[id]
-      else copy[id] = next
-      return copy
-    })
-  }
-  const waSelectedItems: OrderLineItem[] = items
-    .filter((it: any) => (waQtyMap[it.id] || 0) > 0)
-    .map((it: any) => ({
-      id: String(it.id),
-      name: String(it.name || 'Item'),
-      quantity: waQtyMap[it.id] || 0,
-      price: Number(it.price ?? it.base_price ?? 0),
-    }))
-  const waBillAmount = waSelectedItems.reduce((s, x) => s + x.price * x.quantity, 0)
   const [restaurants, setRestaurants] = useState<Restaurant[]>([FALLBACK_RESTAURANT])
   const [selectedRestaurant, setSelectedRestaurant] = useState<string>('all')
   const [selectedFilter, setSelectedFilter] = useState<'all' | 'single' | 'combo'>('all')
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(true)
+  const [menuError, setMenuError] = useState('')
+  const [menuRetry, setMenuRetry] = useState(0)
+  const syncMenuItems = useCartStore((state) => state.syncMenuItems)
 
   useEffect(() => {
+    let active = true
+    supabase.auth.getSession().then(({ data }) => {
+      if (active) setCartUser(data.session?.user?.id ?? null)
+    })
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(
+      (_event, session) => {
+        if (active) setCartUser(session?.user?.id ?? null)
+      }
+    )
+    return () => {
+      active = false
+      subscription.unsubscribe()
+    }
+  }, [setCartUser])
+
+  useEffect(() => {
+    let active = true
+
     const loadMenu = async () => {
+      setLoading(true)
+      setMenuError('')
       try {
-      const [{ data: restData }, { data: menuData }] = await Promise.all([
-        supabase.from('restaurants').select('*').eq('is_active', true).order('created_at', { ascending: true }),
-        supabase.from('menu_items').select('*, restaurants(*)').order('sort_order', { ascending: true }),
-      ])
+        const [restaurantsResult, menuResult] = await Promise.all([
+          supabase.from('restaurants').select('*').eq('is_active', true).order('created_at', { ascending: true }),
+          supabase.from('menu_items').select('*, restaurants(*)').order('sort_order', { ascending: true }),
+        ])
 
-      const activeRestaurants =
-        restData && restData.length > 0 ? (restData as Restaurant[]) : [FALLBACK_RESTAURANT]
+        if (restaurantsResult.error) throw restaurantsResult.error
+        if (menuResult.error) throw menuResult.error
 
-      setRestaurants(activeRestaurants)
-      setItems((menuData as MenuItem[]) || [])
-      } catch (e) {
-        console.error(e)
+        if (!active) return
+
+        const activeRestaurants = restaurantsResult.data?.length
+          ? restaurantsResult.data as Restaurant[]
+          : [FALLBACK_RESTAURANT]
+        const menu = (menuResult.data || []) as MenuItem[]
+
+        setRestaurants(activeRestaurants)
+        setItems(menu)
+        syncMenuItems(menu)
+      } catch (error) {
+        console.error('Menu load failed:', error)
+        if (active) setMenuError('Menu abhi load nahi ho pa raha. Internet check karke dobara try karein.')
       } finally {
-        setLoading(false)
+        if (active) setLoading(false)
       }
     }
 
-    loadMenu()
+    void loadMenu()
 
     const channel = supabase
       .channel('public-menu-and-restaurants')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'menu_items' },
-        () => {
-          loadMenu()
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'restaurants' },
-        () => {
-          loadMenu()
-        }
-      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_items' }, () => {
+        void loadMenu()
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'restaurants' }, () => {
+        void loadMenu()
+      })
       .subscribe()
 
     return () => {
+      active = false
       supabase.removeChannel(channel)
     }
-  }, [])
+  }, [menuRetry, syncMenuItems])
 
   const visibleRestaurants =
     selectedRestaurant === 'all'
@@ -167,17 +141,17 @@ export default function HomePage() {
           <div className="inline-flex items-center gap-2 bg-white/10 rounded-full px-4 py-1.5 mb-5">
             <Sparkles className="w-4 h-4 text-amber-400" />
             <span className="text-xs sm:text-sm font-medium text-white/90">
-              Masala Junction • Multi-Brand Food Delivery
+              Chakho • Handpicked Kitchens, Delivered Warm
             </span>
           </div>
 
           <h1 className="text-3xl sm:text-5xl font-black leading-tight mb-4">
-            Masala Junction —{' '}
+            Chakho — {' '}
             <span className="text-amber-400">Garam South Indian &amp; Combos.</span>
           </h1>
 
           <p className="text-white/75 text-sm sm:text-base mb-6 max-w-xl">
-            Fresh Idli, crispy Vada, Upma, Masala Dosa aur combos ₹60 se shuru. Aage aane wale har naye restaurant ka menu yahan alag se show hoga.
+            Thoughtfully prepared meals from trusted kitchens, brought straight to your doorstep.
           </p>
 
           <div className="flex flex-wrap gap-5 text-xs sm:text-sm text-white/75">
@@ -267,6 +241,17 @@ export default function HomePage() {
             ))}
           </div>
         </div>
+      ) : menuError ? (
+        <div role="alert" className="rounded-3xl border border-red-200 bg-red-50 px-6 py-12 text-center">
+          <p className="font-semibold text-red-800">{menuError}</p>
+          <button
+            type="button"
+            onClick={() => setMenuRetry(value => value + 1)}
+            className="mt-4 rounded-xl bg-black px-5 py-2.5 text-sm font-semibold text-white"
+          >
+            Retry menu
+          </button>
+        </div>
       ) : totalMatchingItems === 0 ? (
         <div className="text-center py-16 bg-gray-50 rounded-3xl border border-gray-100">
           <Utensils className="w-8 h-8 text-gray-300 mx-auto mb-3" />
@@ -289,7 +274,7 @@ export default function HomePage() {
                     <div>
                       <h2 className="text-2xl font-black text-gray-900">{rest.name}</h2>
                       <p className="text-xs sm:text-sm text-gray-500">
-                        {rest.cuisine} • {rest.prep_time_mins} mins • Delivery ₹{rest.delivery_fee} (Free above ₹{rest.free_delivery_above})
+                        {rest.cuisine} • {rest.prep_time_mins} mins • Delivery ₹30
                       </p>
                     </div>
                   </div>
@@ -310,55 +295,57 @@ export default function HomePage() {
         </div>
       )}
     
-      <section id="whatsapp-order-box" className="max-w-5xl mx-auto px-4 py-10 space-y-4">
-        <div className="bg-white rounded-3xl border border-gray-200 p-4 shadow-sm space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-extrabold text-gray-900">Quick Quantity Selector (WhatsApp Order)</h2>
-            <span className="text-sm font-black text-gray-900">Bill: ₹{waBillAmount}</span>
+      {cartCount > 0 && (
+        <div
+          id="chakho-floating-cart-bar"
+          style={{
+            display: 'flex',
+            position: 'fixed',
+            bottom: '16px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 9999,
+            width: '92%',
+            maxWidth: '420px',
+            backgroundColor: '#0a0a0a',
+            color: '#ffffff',
+            border: '1px solid #f59e0b',
+            borderRadius: '16px',
+            padding: '12px 16px',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            boxShadow: '0 12px 30px rgba(0,0,0,0.45)',
+          }}
+        >
+          <div>
+            <div style={{ fontSize: '10px', fontWeight: 800, letterSpacing: '0.08em', color: '#fbbf24' }}>
+              ✦ CHAKHO CART
+            </div>
+            <div id="chakho-cart-summary-text" style={{ fontSize: '13px', fontWeight: 800, color: '#ffffff' }}>
+              {cartCount} {cartCount === 1 ? 'item' : 'items'} • Item subtotal ₹{cartTotal.toFixed(2)} • Delivery ₹30 extra
+            </div>
           </div>
-          <div className="divide-y divide-gray-100 max-h-72 overflow-y-auto">
-            {items.map((it: any) => {
-              const q = waQtyMap[it.id] || 0
-              const p = Number(it.price ?? it.base_price ?? 0)
-              return (
-                <div key={String(it.id)} className="py-2.5 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="mb-1.5 flex items-center gap-2.5">
-                    <img
-                      data-chakho-item-photo="true"
-                      src={getMenuItemPhoto(it, customPhotos)}
-                      alt={String(it.name || 'Food item')}
-                      className="w-14 h-14 rounded-xl object-cover border border-gray-200 shrink-0"
-                    />
-                    <label className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-1 rounded-lg cursor-pointer shrink-0">
-                      <span>Photo</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={e => handleItemPhotoPick(String(it.id ?? it.name ?? ''), e.target.files?.[0])}
-                        className="hidden"
-                      />
-                    </label>
-                  </div>
-                  <p className="text-xs font-extrabold text-gray-900 truncate">{it.name}</p>
-                    <p className="text-[11px] font-semibold text-gray-500">₹{p}</p>
-                  </div>
-                  <div className="inline-flex items-center gap-2 bg-gray-100 rounded-xl px-2.5 py-1">
-                    <button type="button" onClick={() => updateWaQty(String(it.id), -1)} className="font-black text-sm px-1">-</button>
-                    <span className="text-xs font-extrabold">{q}</span>
-                    <button type="button" onClick={() => updateWaQty(String(it.id), 1)} className="font-black text-sm px-1">+</button>
-                  </div>
-                </div>
-              )
-            })}
-          </div>
+          <button
+            type="button"
+            onClick={() => router.push('/cart')}
+            style={{
+              backgroundColor: '#f59e0b',
+              color: '#0a0a0a',
+              fontWeight: 900,
+              fontSize: '12px',
+              padding: '10px 16px',
+              borderRadius: '12px',
+              border: 'none',
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            Go to Cart →
+          </button>
         </div>
-        <WhatsAppCheckoutBar
-          ownerWhatsAppNumber="918252568062"
-          items={waSelectedItems}
-          billAmount={waBillAmount}
-        />
-      </section>
-</div>
+      )}
+
+    </div>
   )
 }

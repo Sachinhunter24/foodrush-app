@@ -72,6 +72,7 @@ export default function ProfilePage() {
   const router = useRouter()
   const [email, setEmail] = useState('')
   const [fullName, setFullName] = useState('')
+  const [phone, setPhone] = useState('')
   const [avatarUrl, setAvatarUrl] = useState('')
   const [addressCount, setAddressCount] = useState(0)
   const [themeMode, setThemeMode] = useState<ThemeMode>('light')
@@ -83,9 +84,6 @@ export default function ProfilePage() {
     applyThemeMode(initialMode)
     setAvatarUrl(getStoredAvatar())
 
-    const localAddrs = loadLocalAddresses()
-    setAddressCount(localAddrs.length)
-
     const loadProfile = async () => {
       try {
         const { data } = await supabase.auth.getUser()
@@ -95,19 +93,28 @@ export default function ProfilePage() {
           return
         }
         setEmail(user.email || '')
+        const metadataName =
+          typeof user.user_metadata?.full_name === 'string'
+            ? user.user_metadata.full_name
+            : typeof user.user_metadata?.name === 'string'
+              ? user.user_metadata.name
+              : ''
 
-        const { data: profile } = await supabase
+        const localAddrs = loadLocalAddresses(user.id)
+        setAddressCount(localAddrs.length)
+
+        const { data: profile, error: profileError } = await supabase
           .from('profiles')
-          .select('full_name, address_line')
+          .select('full_name, phone')
           .eq('id', user.id)
           .maybeSingle()
 
-        if (profile) {
-          setFullName(profile.full_name || '')
-          if (profile.address_line && localAddrs.length === 0) {
-            setAddressCount(1)
-          }
+        if (profileError) {
+          console.error('Profile load failed:', profileError.message)
         }
+
+        setFullName(profile?.full_name?.trim() || metadataName)
+        setPhone(profile?.phone || '')
       } catch {
         // Ignore transient network errors
       } finally {
@@ -228,6 +235,11 @@ export default function ProfilePage() {
               {fullName || 'Masala Junction Guest'}
             </h1>
             <p className="text-xs text-gray-500 dark:text-neutral-400 truncate">{email}</p>
+            {phone && (
+              <p className="text-xs text-gray-500 dark:text-neutral-400 mt-0.5">
+                {phone}
+              </p>
+            )}
             <span className="mt-1 inline-flex items-center gap-1 text-xs font-bold text-amber-700 dark:text-amber-400">
               <span>Edit profile & photo</span>
               <ChevronRight className="w-3.5 h-3.5" />
@@ -244,7 +256,7 @@ export default function ProfilePage() {
           className="bg-white dark:bg-neutral-900 rounded-2xl border border-gray-100 dark:border-neutral-800 p-3.5 text-left shadow-sm hover:border-gray-200 transition"
         >
           <Wallet className="w-4 h-4 text-gray-800 dark:text-neutral-200 mb-2" />
-          <div className="text-xs font-extrabold text-gray-900 dark:text-white">FoodRush Money</div>
+          <div className="text-xs font-extrabold text-gray-900 dark:text-white">Chakho Money</div>
           <div className="text-[11px] text-gray-500 dark:text-neutral-400 mt-0.5">Meal wallet</div>
         </Link>
 
@@ -313,7 +325,7 @@ export default function ProfilePage() {
       {/* Enterprise Section (Coming Soon) */}
       <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-gray-100 dark:border-neutral-800 shadow-sm overflow-hidden divide-y divide-gray-100 dark:divide-neutral-800">
         <div className="px-4 py-2.5 bg-gray-50/70 dark:bg-neutral-950/60 text-[11px] font-extrabold uppercase tracking-wider text-gray-400">
-          FoodRush For Enterprise
+          Chakho For Enterprise
         </div>
         <NavRow
           icon={Building2}

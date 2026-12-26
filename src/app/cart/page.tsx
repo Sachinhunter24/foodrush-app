@@ -1,206 +1,546 @@
-'use client'
+"use client";
 
-import { useCartStore } from '../../../lib/cartStore'
-import { createClient } from '../../../lib/supabase/client'
-import { useRouter } from 'next/navigation'
-import { Minus, Plus, Trash2, ShoppingBag, Utensils, MapPin, Banknote, Smartphone, LocateFixed, CheckCircle2 } from 'lucide-react'
-import Link from 'next/link'
-import { useState } from 'react'
+import React, { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { MapPin, Plus, Pencil, ShoppingBag, ShieldCheck } from "lucide-react";
+import { startChakhoCheckout } from "@/lib/checkout-client";
+import { createClient } from "../../../lib/supabase/client";
+import { useCartStore } from "../../../lib/cartStore";
 
-const supabase = createClient()
+const supabase = createClient();
+const DELIVERY_FEE = 30;
 
-export default function CartPage() {
-  const { items, increaseQuantity, decreaseQuantity, removeItem, getTotalPrice, clearCart } = useCartStore()
-  const [customerName, setCustomerName] = useState('')
-  const [customerPhone, setCustomerPhone] = useState('')
-  const [address, setAddress] = useState('')
-  const [area, setArea] = useState('Adityapur, Jamshedpur')
-  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null)
-  const [locating, setLocating] = useState(false)
-  const [paymentMethod, setPaymentMethod] = useState<'COD' | 'UPI_ONLINE'>('COD')
-  const [upiRef, setUpiRef] = useState('')
-  const [showUpiBox, setShowUpiBox] = useState(false)
-  const [cookingNote, setCookingNote] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [errorMsg, setErrorMsg] = useState('')
-  const router = useRouter()
+interface CartEntry {
+  id: string;
+  name: string;
+  price: number;
+  qty: number;
+  image?: string;
+}
 
-  const itemTotal = getTotalPrice()
-  const deliveryFee = itemTotal >= 99 ? 0 : 20
-  const grandTotal = itemTotal + deliveryFee
+interface SavedAddress {
+  id: string;
+  tag: string;
+  label: string;
+  address_line: string;
+  pincode: string;
+  latitude: number | null;
+  longitude: number | null;
+  is_default: boolean;
+}
 
-  const handleDetectLocation = () => {
-    setErrorMsg('')
-    if (!navigator.geolocation) {
-      setErrorMsg('Is browser mein location support nahi hai. Address manually likho.')
-      return
+function formatINR(value: number) {
+  return new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 2,
+  }).format(value || 0);
+}
+
+export default function CartCheckoutPage() {
+  const router = useRouter();
+  const storeItems = useCartStore((state) => state.items);
+  const increaseQuantity = useCartStore((state) => state.increaseQuantity);
+  const decreaseQuantity = useCartStore((state) => state.decreaseQuantity);
+  const clearCart = useCartStore((state) => state.clearCart);
+  const setCartUser = useCartStore((state) => state.setCartUser);
+
+  const [cartItems, setCartItems] = useState<CartEntry[]>([]);
+  const [cartUserId, setCartUserId] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [customerName, setCustomerName] = useState("");
+  const [accountPhone, setAccountPhone] = useState("");
+  const [addresses, setAddresses] = useState<SavedAddress[]>([]);
+  const [selectedAddress, setSelectedAddress] = useState<SavedAddress | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<"UPI" | "COD">("UPI");
+  const [codEligible, setCodEligible] = useState(false);
+  const [checkingEligibility, setCheckingEligibility] = useState(true);
+  const [loadingCustomer, setLoadingCustomer] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [statusMsg, setStatusMsg] = useState("");
+
+  useEffect(() => {
+    let active = true;
+
+    const applyUser = (userId: string | null) => {
+      if (!active) return;
+      setCartUser(userId);
+      setCartUserId(userId);
+      setAuthReady(true);
+      setPaymentMethod("UPI");
+      if (!userId) {
+        setCheckingEligibility(false);
+        setLoadingCustomer(false);
+      }
+    };
+
+    supabase.auth.getSession().then(({ data }) => {
+      applyUser(data.session?.user?.id ?? null);
+    });
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(
+      (_event, session) => applyUser(session?.user?.id ?? null)
+    );
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, [setCartUser]);
+
+  useEffect(() => {
+    const next: CartEntry[] = storeItems.map(({ product, quantity }) => ({
+      id: String(product.id),
+      name: String(product.name),
+      price: Number(product.price),
+      qty: quantity,
+      image: product.image_url || undefined,
+    })).filter((item) =>
+      item.id && item.name && Number.isFinite(item.price) &&
+      item.price > 0 && Number.isInteger(item.qty) && item.qty > 0
+    );
+
+    setCartItems(next);
+  }, [storeItems]);
+
+  useEffect(() => {
+    if (!authReady) return;
+
+    if (!cartUserId) {
+      setLoadingCustomer(false);
+      setCheckingEligibility(false);
+      setErrorMsg("Please log in to continue checkout.");
+      return;
     }
-    setLocating(true)
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const lat = Number(pos.coords.latitude.toFixed(6))
-        const lng = Number(pos.coords.longitude.toFixed(6))
-        setCoords({ lat, lng })
-        if (!address.trim()) {
-          setAddress(`GPS Location (${lat}, ${lng})`)
+
+    let active = true;
+
+    async function loadCustomerData() {
+      setLoadingCustomer(true);
+      setCheckingEligibility(true);
+      setErrorMsg("");
+
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const token = sessionData.session?.access_token;
+        const userId = sessionData.session?.user?.id;
+
+        if (!token || !userId || userId !== cartUserId) {
+          throw new Error("Your session changed. Please refresh checkout.");
         }
-        setLocating(false)
-      },
-      () => {
-        setLocating(false)
-        setErrorMsg('Location permission allow karo ya apna full address niche likho.')
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    )
+
+        const [profileResult, addressResponse, eligibilityResponse] =
+          await Promise.all([
+            supabase
+              .from("profiles")
+              .select("full_name, phone")
+              .eq("id", userId)
+              .maybeSingle(),
+            fetch("/api/customer/address", {
+              headers: { Authorization: `Bearer ${token}` },
+              cache: "no-store",
+            }),
+            fetch("/api/orders/cod-eligibility", {
+              headers: { Authorization: `Bearer ${token}` },
+              cache: "no-store",
+            }),
+          ]);
+
+        if (!active) return;
+
+        const metadata = sessionData.session?.user?.user_metadata || {};
+        setCustomerName(
+          profileResult.data?.full_name ||
+          metadata.full_name ||
+          metadata.name ||
+          ""
+        );
+        setAccountPhone(
+          profileResult.data?.phone ||
+          sessionData.session?.user?.phone ||
+          ""
+        );
+
+        if (!addressResponse.ok) {
+          throw new Error("Could not load your saved delivery addresses.");
+        }
+
+        const addressResult = await addressResponse.json();
+        const list: SavedAddress[] = addressResult.addresses || [];
+        setAddresses(list);
+
+        const storedId = localStorage.getItem(
+          `chakho_checkout_address_id:${userId}`
+        );
+        const chosen =
+          list.find((item) => item.id === storedId) ||
+          list.find((item) => item.is_default) ||
+          list[0] ||
+          null;
+
+        setSelectedAddress(chosen);
+
+        if (chosen) {
+          localStorage.setItem(
+            `chakho_checkout_address_id:${userId}`,
+            chosen.id
+          );
+          localStorage.setItem(
+            `chakho_delivery_address:${userId}`,
+            chosen.address_line
+          );
+          localStorage.setItem(
+            `chakho_pincode:${userId}`,
+            chosen.pincode || ""
+          );
+          if (chosen.latitude != null && chosen.longitude != null) {
+            localStorage.setItem(`chakho_lat:${userId}`, String(chosen.latitude));
+            localStorage.setItem(`chakho_lng:${userId}`, String(chosen.longitude));
+          }
+        }
+
+        if (eligibilityResponse.ok) {
+          const eligibility = await eligibilityResponse.json();
+          if (active) setCodEligible(eligibility.eligible === true);
+        } else {
+          setCodEligible(false);
+        }
+      } catch (error) {
+        if (active) {
+          setCodEligible(false);
+          setErrorMsg(
+            error instanceof Error
+              ? error.message
+              : "Unable to load checkout details."
+          );
+        }
+      } finally {
+        if (active) {
+          setLoadingCustomer(false);
+          setCheckingEligibility(false);
+        }
+      }
+    }
+
+    loadCustomerData();
+    return () => { active = false; };
+  }, [authReady, cartUserId]);
+
+  const subtotal = useMemo(
+    () => cartItems.reduce((sum, item) => sum + item.price * item.qty, 0),
+    [cartItems]
+  );
+
+  const deliveryFee = cartItems.length ? DELIVERY_FEE : 0;
+  const grandTotal = subtotal + deliveryFee;
+
+  function updateQty(id: string, delta: number) {
+    if (delta > 0) increaseQuantity(id);
+    else decreaseQuantity(id);
   }
 
-  const submitOrder = async (isPaidOnline: boolean) => {
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) {
-      router.push('/login')
-      return
-    }
-    const primaryRestaurantId = items[0]?.product.restaurant_id || '11111111-1111-4111-8111-111111111111'
-    setLoading(true)
-    const orderNumber = `MJ-${Date.now().toString().slice(-6)}`
-    const snapshotItems = items.map(i => ({
-      menu_item_id: i.product.id,
-      name: i.product.name,
-      price: i.product.price,
-      quantity: i.quantity,
-      restaurant_id: i.product.restaurant_id,
-    }))
-    const { error } = await supabase.from('orders').insert({
-      order_number: orderNumber,
-      restaurant_id: primaryRestaurantId,
-      customer_id: user.id,
-      customer_name: customerName.trim(),
-      customer_phone: customerPhone.trim(),
-      delivery_address: {
-        full_address: address.trim(),
-        area: area.trim(),
-        lat: coords?.lat ?? null,
-        lng: coords?.lng ?? null,
-        upi_ref: isPaidOnline ? (upiRef.trim() || 'UPI_VERIFIED') : null,
-      },
-      items: snapshotItems,
-      item_total: itemTotal,
-      delivery_fee: deliveryFee,
-      grand_total: grandTotal,
-      payment_method: paymentMethod,
-      payment_status: isPaidOnline ? 'PAID' : 'PENDING',
-      order_status: 'PLACED',
-      cooking_note: cookingNote.trim() || null,
-    })
-    setLoading(false)
-    if (error) {
-      setErrorMsg(error.message || 'Order place nahi ho paya.')
-      return
-    }
-    clearCart()
-    router.push('/orders')
-    router.refresh()
-  }
+  async function handlePlaceOrder(event: React.FormEvent) {
+    event.preventDefault();
+    setErrorMsg("");
+    setStatusMsg("");
 
-  const handlePlaceOrder = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setErrorMsg('')
-    if (!customerName.trim() || !customerPhone.trim() || !address.trim()) {
-      setErrorMsg('Please enter your name, phone number, and delivery address.')
-      return
+    if (!cartItems.length) {
+      setErrorMsg("Your cart is empty. Add items before checkout.");
+      return;
     }
-    if (paymentMethod === 'UPI_ONLINE' && !showUpiBox) {
-      setShowUpiBox(true)
-      return
+    if (!customerName.trim() || customerName.trim().length < 2) {
+      window.alert("Please set your name in your profile before placing the order.");
+      return;
     }
-    await submitOrder(paymentMethod === 'UPI_ONLINE')
-  }
+    if (!/^[6-9]\d{9}$/.test(accountPhone.trim())) {
+      window.alert("Please set a valid 10-digit mobile number in your profile.");
+      return;
+    }
+    if (!selectedAddress) {
+      window.alert("Please add and select your delivery address before placing the order.");
+      return;
+    }
+    if (
+      !selectedAddress.address_line ||
+      !/^\d{6}$/.test(selectedAddress.pincode || "")
+    ) {
+      window.alert("Your delivery address is incomplete. Please update your address and pincode.");
+      return;
+    }
+    if (paymentMethod === "COD" && !codEligible) {
+      setPaymentMethod("UPI");
+      window.alert("COD is available only after your first successful online order. Online payment has been selected.");
+      return;
+    }
 
-  if (items.length === 0) {
-    return (
-      <div className="max-w-xl mx-auto px-4 py-20 text-center">
-        <div className="inline-flex items-center justify-center w-16 h-16 bg-gray-100 rounded-2xl mb-4">
-          <ShoppingBag className="w-8 h-8 text-gray-400" />
-        </div>
-        <h2 className="text-2xl font-bold text-gray-900 mb-2">Cart khali hai</h2>
-        <p className="text-gray-500 text-sm mb-6">Masala Junction se items add karo.</p>
-        <Link href="/" className="inline-flex items-center gap-2 bg-black text-white text-sm font-semibold px-6 py-3 rounded-full">
-          <Utensils className="w-4 h-4" />
-          Browse Menu
-        </Link>
-      </div>
-    )
+
+    setSubmitting(true);
+
+    try {
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      const userId = data.session?.user?.id;
+
+      if (!token || !userId || userId !== cartUserId) {
+        throw new Error("Your account changed. Please refresh checkout.");
+      }
+
+      const checkoutAddress = selectedAddress;
+      const hasGpsCoordinates =
+        checkoutAddress.latitude != null &&
+        checkoutAddress.longitude != null &&
+        Number.isFinite(Number(checkoutAddress.latitude)) &&
+        Number.isFinite(Number(checkoutAddress.longitude)) &&
+        Number(checkoutAddress.latitude) >= -90 &&
+        Number(checkoutAddress.latitude) <= 90 &&
+        Number(checkoutAddress.longitude) >= -180 &&
+        Number(checkoutAddress.longitude) <= 180;
+
+      const result = await startChakhoCheckout({
+        addressId: checkoutAddress.id,
+        accountPhone: accountPhone.trim(),
+        customerName: customerName.trim(),
+        deliveryAddress: checkoutAddress.address_line,
+        pincode: checkoutAddress.pincode,
+        paymentMethod,
+        items: cartItems.map(({ id, name, price, qty }) => ({
+          id, name, price, qty,
+        })),
+        lat: hasGpsCoordinates ? Number(checkoutAddress.latitude) : null,
+        lng: hasGpsCoordinates ? Number(checkoutAddress.longitude) : null,
+        accessToken: token,
+        userId,
+      });
+
+      if (!result.ok) {
+        if (result.error === "PAYMENT_CANCELLED_BY_CUSTOMER") return;
+        setErrorMsg(result.error || "Order could not be completed.");
+        return;
+      }
+
+      clearCart();
+      setCartItems([]);
+      setStatusMsg("Order confirmed. Opening your orders...");
+      router.push("/orders");
+    } catch (error) {
+      setErrorMsg(
+        error instanceof Error ? error.message : "Unexpected checkout error."
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-      <h1 className="text-2xl sm:text-3xl font-extrabold text-gray-900 mb-8">Checkout ({items.length} items)</h1>
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        <div className="lg:col-span-7 space-y-3">
-          {items.map(item => (
-            <div key={item.product.id} className="bg-white rounded-2xl border border-gray-100 p-4 flex items-center justify-between gap-4">
-              <div className="min-w-0">
-                <h3 className="font-bold text-gray-900 text-base truncate">{item.product.name}</h3>
-                <p className="text-xs text-gray-500 mt-0.5">₹{item.product.price} each</p>
-              </div>
-              <div className="flex items-center gap-3">
-                <div className="flex items-center gap-1.5 bg-gray-100 rounded-xl px-2 py-1">
-                  <button type="button" onClick={() => decreaseQuantity(item.product.id)} className="p-1 hover:bg-gray-200 rounded-lg"><Minus className="w-3.5 h-3.5" /></button>
-                  <span className="text-sm font-bold w-5 text-center">{item.quantity}</span>
-                  <button type="button" onClick={() => increaseQuantity(item.product.id)} className="p-1 hover:bg-gray-200 rounded-lg"><Plus className="w-3.5 h-3.5" /></button>
-                </div>
-                <span className="font-bold text-gray-900 text-sm w-14 text-right">₹{item.product.price * item.quantity}</span>
-                <button type="button" onClick={() => removeItem(item.product.id)} className="p-2 text-red-500 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
-              </div>
-            </div>
-          ))}
+    <main className="mx-auto max-w-3xl space-y-5 px-4 py-6 pb-12 sm:px-6">
+      <header className="flex items-center gap-3">
+        <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-neutral-900 text-white">
+          <ShoppingBag className="h-5 w-5" />
         </div>
-        <form onSubmit={handlePlaceOrder} className="lg:col-span-5 bg-white rounded-3xl border border-gray-100 p-6 space-y-5 h-fit">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-bold text-gray-900 flex items-center gap-2 text-base"><MapPin className="w-4 h-4 text-amber-600" />Delivery Details</h2>
-              <button type="button" onClick={handleDetectLocation} disabled={locating} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold transition">
-                <LocateFixed className="w-3.5 h-3.5" />
-                {locating ? 'Locating...' : coords ? 'GPS Saved' : 'Use Location'}
-              </button>
+        <div>
+          <h1 className="text-2xl font-extrabold tracking-tight">Your Cart</h1>
+          <p className="text-sm text-neutral-500 dark:text-neutral-400">
+            Review your items and confirm delivery.
+          </p>
+        </div>
+      </header>
+
+      {errorMsg && (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
+          {errorMsg}
+        </div>
+      )}
+      {statusMsg && (
+        <div role="status" className="rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800 dark:border-green-900 dark:bg-green-950 dark:text-green-200">
+          {statusMsg}
+        </div>
+      )}
+
+      <section className="rounded-2xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 p-4 shadow-sm sm:p-5">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="font-bold">Order items</h2>
+          <Link href="/" className="text-xs font-bold text-neutral-600 dark:text-neutral-300 underline underline-offset-4">
+            Add more
+          </Link>
+        </div>
+
+        {cartItems.length === 0 ? (
+          <div className="py-8 text-center">
+            <ShoppingBag className="mx-auto mb-2 h-8 w-8 text-neutral-300" />
+            <p className="text-sm text-neutral-500 dark:text-neutral-400">Your cart is empty.</p>
+            <Link href="/" className="mt-3 inline-block rounded-xl bg-neutral-900 px-5 py-2.5 text-sm font-bold text-white">
+              Browse menu
+            </Link>
+          </div>
+        ) : (
+          <div className="divide-y divide-neutral-100 dark:divide-neutral-700">
+            {cartItems.map((item) => (
+              <div key={item.id} className="flex items-center justify-between gap-3 py-3">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold">{item.name}</p>
+                  <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                    {formatINR(item.price)} each
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button type="button" onClick={() => updateQty(item.id, -1)} aria-label={`Decrease ${item.name}`} className="h-8 w-8 rounded-lg border border-neutral-300 bg-white text-neutral-900 font-bold dark:border-neutral-600 dark:bg-neutral-700 dark:text-white">−</button>
+                  <span className="w-5 text-center text-sm font-semibold">{item.qty}</span>
+                  <button type="button" onClick={() => updateQty(item.id, 1)} disabled={item.qty >= 20} aria-label={`Increase ${item.name}`} className="h-8 w-8 rounded-lg border border-neutral-300 bg-white text-neutral-900 font-bold dark:border-neutral-600 dark:bg-neutral-700 dark:text-white disabled:cursor-not-allowed disabled:opacity-40">+</button>
+                  <span className="w-20 text-right text-sm font-bold">{formatINR(item.price * item.qty)}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="rounded-2xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 p-4 shadow-sm sm:p-5">
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <div>
+            <h2 className="font-bold">Deliver to</h2>
+            <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+              Your saved delivery address
+            </p>
+          </div>
+          <Link
+            href="/profile/addresses?returnTo=cart"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-neutral-300 dark:border-neutral-600 px-3 py-2 text-xs font-bold hover:bg-neutral-50 dark:bg-neutral-800"
+          >
+            <Plus className="h-3.5 w-3.5" /> Add
+          </Link>
+        </div>
+
+        {loadingCustomer ? (
+          <p className="rounded-xl bg-neutral-50 dark:bg-neutral-800 p-4 text-sm text-neutral-500 dark:text-neutral-400">
+            Loading your saved details...
+          </p>
+        ) : !cartUserId ? (
+          <div className="rounded-xl bg-neutral-50 dark:bg-neutral-800 p-4">
+            <p className="text-sm font-semibold">Login required</p>
+            <Link href="/login" className="mt-2 inline-block text-sm font-bold underline">
+              Login to continue
+            </Link>
+          </div>
+        ) : selectedAddress ? (
+          <div className="rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 p-4">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white dark:bg-neutral-900 px-2.5 py-1 text-xs font-bold text-neutral-700 dark:text-neutral-200">
+                <MapPin className="h-3.5 w-3.5" />
+                {selectedAddress.label || selectedAddress.tag}
+              </span>
+              <Link href="/profile/addresses?returnTo=cart" className="inline-flex items-center gap-1 text-xs font-bold text-neutral-700 dark:text-neutral-200 underline underline-offset-4">
+                <Pencil className="h-3 w-3" /> Change
+              </Link>
             </div>
-            {coords && (
-              <p className="text-[11px] font-medium text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                Location captured: {coords.lat}, {coords.lng}
+            <p className="text-sm font-bold text-neutral-900 dark:text-neutral-100">{customerName || "Name not added"}</p>
+            <p className="mt-0.5 text-xs text-neutral-600 dark:text-neutral-300">{accountPhone || "Mobile number not added"}</p>
+            <p className="mt-3 text-sm leading-6 text-neutral-800 dark:text-neutral-200">
+              {selectedAddress.address_line}
+            </p>
+            <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+              PIN: {selectedAddress.pincode}
+            </p>
+            {addresses.length > 1 && (
+              <p className="mt-3 border-t border-neutral-200 dark:border-neutral-700 pt-3 text-xs text-neutral-500 dark:text-neutral-400">
+                {addresses.length} saved addresses. Use Change to select another for this order.
               </p>
             )}
-            <input type="text" placeholder="Your Name" value={customerName} onChange={e => setCustomerName(e.target.value)} className="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-sm" />
-            <input type="tel" placeholder="Phone Number" value={customerPhone} onChange={e => setCustomerPhone(e.target.value)} className="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-sm" />
-            <input type="text" placeholder="Area (e.g. Adityapur, Jamshedpur)" value={area} onChange={e => setArea(e.target.value)} className="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-sm" />
-            <textarea rows={2} placeholder="Full Address / House / Landmark" value={address} onChange={e => setAddress(e.target.value)} className="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-sm" />
-            <input type="text" placeholder="Cooking note (optional)" value={cookingNote} onChange={e => setCookingNote(e.target.value)} className="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-sm" />
           </div>
-          <div className="space-y-2 pt-2 border-t border-gray-100">
-            <p className="text-xs font-bold uppercase tracking-wider text-gray-500">Payment Mode</p>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button type="button" onClick={() => { setPaymentMethod('COD'); setShowUpiBox(false) }} className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold ${paymentMethod === 'COD' ? 'bg-black text-white border-black' : 'bg-gray-50 text-gray-700 border-gray-200'}`}><Banknote className="w-4 h-4" />COD</button>
-              <button type="button" onClick={() => setPaymentMethod('UPI_ONLINE')} className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold ${paymentMethod === 'UPI_ONLINE' ? 'bg-black text-white border-black' : 'bg-gray-50 text-gray-700 border-gray-200'}`}><Smartphone className="w-4 h-4" />UPI Online</button>
-            </div>
-            {paymentMethod === 'UPI_ONLINE' && showUpiBox && (
-              <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-3.5 space-y-2.5 mt-2">
-                <p className="text-xs font-bold text-gray-900">Pay ₹{grandTotal} via UPI</p>
-                <p className="text-[11px] text-gray-600">UPI ID: <span className="font-semibold text-gray-900">masalajunction@upi</span> — payment ke baad UTR / Ref ID daal kar order confirm karo.</p>
-                <input type="text" placeholder="UPI UTR / Transaction Ref (optional)" value={upiRef} onChange={e => setUpiRef(e.target.value)} className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-xs" />
-              </div>
+        ) : (
+          <div className="rounded-xl border border-dashed border-neutral-300 dark:border-neutral-600 p-5 text-center">
+            <MapPin className="mx-auto mb-2 h-6 w-6 text-neutral-400" />
+            <p className="text-sm font-semibold">No saved address found</p>
+            <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">Add your delivery address to continue.</p>
+            <Link href="/profile/addresses?returnTo=cart" className="mt-3 inline-flex items-center gap-1 rounded-xl bg-neutral-900 px-4 py-2.5 text-xs font-bold text-white">
+              <Plus className="h-3.5 w-3.5" /> Add delivery address
+            </Link>
+          </div>
+        )}
+
+        {( !customerName || !/^[6-9]\d{9}$/.test(accountPhone.trim()) ) && cartUserId && !loadingCustomer && (
+          <div className="mt-3 rounded-xl bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+            Complete your name and mobile number in your profile before ordering.
+            <Link href="/profile/edit" className="ml-1 font-bold underline">Update profile</Link>
+          </div>
+        )}
+      </section>
+
+      <form onSubmit={handlePlaceOrder} className="space-y-4">
+        <section className="rounded-2xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 p-4 shadow-sm sm:p-5">
+          <h2 className="mb-3 font-bold">Payment method</h2>
+          <button
+            type="button"
+            onClick={() => setPaymentMethod("UPI")}
+            className={`w-full rounded-xl border p-3.5 text-left transition ${
+              paymentMethod === "UPI"
+                ? "border-neutral-900 bg-neutral-50 dark:bg-neutral-800 ring-1 ring-neutral-900"
+                : "border-neutral-200 dark:border-neutral-700"
+            }`}
+          >
+            <span className="block text-sm font-bold">Pay online</span>
+            <span className="mt-1 block text-xs text-neutral-500 dark:text-neutral-400">
+              UPI, cards and supported Razorpay methods
+            </span>
+          </button>
+
+          <div className="mt-3">
+            {checkingEligibility ? (
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">Checking Cash on Delivery eligibility...</p>
+            ) : codEligible ? (
+              <button
+                type="button"
+                onClick={() => setPaymentMethod("COD")}
+                className={`w-full rounded-xl border p-3.5 text-left transition ${
+                  paymentMethod === "COD"
+                    ? "border-neutral-900 bg-neutral-50 dark:bg-neutral-800 ring-1 ring-neutral-900"
+                    : "border-neutral-200 dark:border-neutral-700"
+                }`}
+              >
+                <span className="block text-sm font-bold">Cash on Delivery</span>
+                <span className="mt-1 block text-xs text-neutral-500 dark:text-neutral-400">
+                  Available for eligible returning customers
+                </span>
+              </button>
+            ) : (
+              <p className="rounded-xl bg-neutral-50 dark:bg-neutral-800 p-3 text-xs text-neutral-500 dark:text-neutral-400">
+                Cash on Delivery becomes available after your first successful online order.
+              </p>
             )}
           </div>
-          <div className="space-y-2 pt-3 border-t border-gray-100 text-sm">
-            <div className="flex justify-between text-gray-600"><span>Item Total</span><span>₹{itemTotal}</span></div>
-            <div className="flex justify-between text-gray-600"><span>Delivery Fee</span><span>{deliveryFee === 0 ? 'FREE' : `₹${deliveryFee}`}</span></div>
-            <div className="flex justify-between font-extrabold text-gray-900 text-base pt-2 border-t border-gray-100"><span>To Pay</span><span>₹{grandTotal}</span></div>
+        </section>
+
+        <section className="rounded-2xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 p-4 shadow-sm sm:p-5">
+          <h2 className="mb-3 font-bold">Bill details</h2>
+          <div className="space-y-2 text-sm">
+            <div className="flex justify-between text-neutral-600 dark:text-neutral-300">
+              <span>Item subtotal</span><span>{formatINR(subtotal)}</span>
+            </div>
+            <div className="flex justify-between text-neutral-600 dark:text-neutral-300">
+              <span>Delivery fee</span><span>{formatINR(deliveryFee)}</span>
+            </div>
+            <div className="flex justify-between border-t border-neutral-200 dark:border-neutral-700 pt-3 text-base font-extrabold">
+              <span>To pay</span><span>{formatINR(grandTotal)}</span>
+            </div>
           </div>
-          {errorMsg && <p className="text-xs font-medium text-red-600 bg-red-50 p-3 rounded-xl">{errorMsg}</p>}
-          <button type="submit" disabled={loading} className="w-full bg-black hover:bg-gray-800 disabled:bg-gray-300 text-white font-bold py-3.5 rounded-xl text-sm transition">
-            {loading ? 'Placing Order...' : paymentMethod === 'UPI_ONLINE' && showUpiBox ? `Confirm Paid • ₹${grandTotal}` : `Place Order • ₹${grandTotal}`}
-          </button>
-        </form>
-      </div>
-    </div>
-  )
+        </section>
+
+        <button
+          type="submit"
+          disabled={
+            submitting || loadingCustomer || checkingEligibility ||
+            cartItems.length === 0 || !cartUserId
+          }
+          className="w-full rounded-2xl bg-neutral-900 py-4 text-sm font-extrabold text-white shadow-sm transition hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {submitting ? "Please wait…" : `Place order · ${formatINR(grandTotal)}`}
+        </button>
+        <p className="flex items-center justify-center gap-1.5 text-center text-xs text-neutral-500 dark:text-neutral-400">
+          <ShieldCheck className="h-3.5 w-3.5" />
+          Order confirmation requires successful server-side verification.
+        </p>
+      </form>
+    </main>
+  );
 }

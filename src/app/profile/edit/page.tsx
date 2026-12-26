@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { ArrowLeft, CheckCircle2, Camera, Trash2 } from 'lucide-react'
+import { ArrowLeft, CheckCircle2, AlertCircle, Camera, Trash2 } from 'lucide-react'
 import { createClient } from '../../../../lib/supabase/client'
 import {
   getInitialLetter,
@@ -34,6 +34,7 @@ export default function EditProfilePage() {
   const [avatarPreview, setAvatarPreview] = useState('')
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState('')
+  const [msgIsError, setMsgIsError] = useState(false)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -41,7 +42,8 @@ export default function EditProfilePage() {
 
     const load = async () => {
       try {
-        const { data } = await supabase.auth.getUser()
+        const { data, error: authLoadError } = await supabase.auth.getUser()
+        if (authLoadError) throw authLoadError
         const user = data?.user ?? null
         if (!user) {
           router.push('/login')
@@ -50,18 +52,21 @@ export default function EditProfilePage() {
         setUserId(user.id)
         setEmail(user.email || '')
 
-        const { data: profile } = await supabase
+        const { data: profile, error: profileLoadError } = await supabase
           .from('profiles')
           .select('full_name, phone')
           .eq('id', user.id)
           .maybeSingle()
 
+        if (profileLoadError) throw profileLoadError
+
         if (profile) {
           setFullName(profile.full_name || '')
           setPhone(profile.phone || '')
         }
-      } catch {
-        // Ignore network error
+      } catch (error) {
+        setMsg(error instanceof Error ? error.message : 'Unable to load your profile. Please try again.')
+        setMsgIsError(true)
       } finally {
         setLoading(false)
       }
@@ -78,6 +83,7 @@ export default function EditProfilePage() {
       setAvatarPreview(result)
       saveStoredAvatar(result)
       setMsg('Profile photo updated.')
+      setMsgIsError(false)
     }
     reader.readAsDataURL(file)
   }
@@ -86,26 +92,63 @@ export default function EditProfilePage() {
     setAvatarPreview('')
     saveStoredAvatar('')
     setMsg('Switched back to circular initial avatar.')
+    setMsgIsError(false)
   }
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!userId) return
+    if (!userId || saving) return
+
+    const cleanName = fullName.trim()
+    const digits = phone.replace(/\D/g, '')
+    const cleanPhone = digits.length === 12 && digits.startsWith('91')
+      ? digits.slice(2)
+      : digits
+
+    if (cleanName.length < 2 || cleanName.length > 80) {
+      setMsg('Please enter your name (2–80 characters).')
+      setMsgIsError(true)
+      return
+    }
+
+    if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+      setMsg('Please enter a valid 10-digit Indian mobile number.')
+      setMsgIsError(true)
+      return
+    }
+
     setSaving(true)
     setMsg('')
 
     try {
-      await supabase.auth.updateUser({
-        data: { full_name: fullName.trim() },
+      const { error: authError } = await supabase.auth.updateUser({
+        data: { full_name: cleanName },
       })
-      const { error } = await supabase.from('profiles').upsert({
-        id: userId,
-        full_name: fullName.trim(),
-        phone: phone.trim(),
-      })
-      setMsg(error ? error.message : 'Your profile details have been saved.')
-    } catch {
-      setMsg('Saved locally; please check your connection to sync with server.')
+
+      if (authError) throw authError
+
+      const { data: updatedProfile, error: profileError } = await supabase
+        .from('profiles')
+        .update({
+          full_name: cleanName,
+          phone: cleanPhone,
+        })
+        .eq('id', userId)
+        .select('id')
+        .maybeSingle()
+
+      if (profileError) throw profileError
+      if (!updatedProfile) {
+        throw new Error('Customer profile record nahi mila. Please support se contact karo.')
+      }
+
+      setFullName(cleanName)
+      setPhone(cleanPhone)
+      setMsg('Your profile details have been saved successfully.')
+      setMsgIsError(false)
+    } catch (error) {
+      setMsg(error instanceof Error ? error.message : 'Profile save nahi hua. Please try again.')
+      setMsgIsError(true)
     } finally {
       setSaving(false)
     }
@@ -183,9 +226,12 @@ export default function EditProfilePage() {
               </label>
               <input
                 type="tel"
+                required
+                inputMode="numeric"
+                maxLength={13}
                 value={phone}
                 onChange={e => setPhone(e.target.value)}
-                placeholder="Enter your mobile number"
+                placeholder="10-digit mobile number"
                 className="w-full border border-gray-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm outline-none focus:border-black"
               />
             </div>
@@ -203,8 +249,14 @@ export default function EditProfilePage() {
             </div>
 
             {msg && (
-              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 p-3 rounded-xl">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <div className={`flex items-center gap-2 text-xs font-semibold p-3 rounded-xl ${
+                msgIsError
+                  ? 'text-red-700 bg-red-50 dark:text-red-300 dark:bg-red-950/40'
+                  : 'text-emerald-700 bg-emerald-50 dark:text-emerald-300 dark:bg-emerald-950/40'
+              }`}>
+                {msgIsError
+                  ? <AlertCircle className="w-4 h-4 shrink-0" />
+                  : <CheckCircle2 className="w-4 h-4 shrink-0" />}
                 <span>{msg}</span>
               </div>
             )}

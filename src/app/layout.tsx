@@ -3,7 +3,7 @@ import './globals.css'
 import Header from '../components/Header'
 
 export const metadata: Metadata = {
-  title: 'Masala Junction | FoodRush Kitchens',
+  title: 'Chakho | Food Delivery',
   description: 'Fresh pure-veg meals delivered with live kitchen and delivery tracking.',
 }
 
