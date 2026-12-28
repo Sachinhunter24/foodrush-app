@@ -5,6 +5,7 @@ import { createBrowserClient } from '@supabase/ssr'
 import { useRouter } from 'next/navigation'
 import ChakhoLocationPicker from '@/components/foodrush-location-picker'
 import { startChakhoCheckout } from '@/lib/checkout-client'
+import { useCartStore } from '../../../lib/cartStore'
 
 type MenuItem = {
   item_id: string
@@ -46,6 +47,8 @@ const money = (value: number) =>
 
 export default function CustomerPage() {
   const router = useRouter()
+  const setSharedCartUser = useCartStore((state) => state.setCartUser)
+  const clearSharedCart = useCartStore((state) => state.clearCart)
   const [supabase] = useState(() => {
     if (typeof window === 'undefined') return null
     try {
@@ -441,6 +444,8 @@ export default function CustomerPage() {
       }
 
       setCart([]);
+      setSharedCartUser(userId);
+      clearSharedCart();
       setShowCart(false);
       if (payment === "UPI") setCodEligible(true);
 
