@@ -5,6 +5,12 @@ on:
     branches:
       - feat/masala-junction-menu-fix
   workflow_dispatch:
+    inputs:
+      deploy_to_workers_dev:
+        description: "Deploy Chakho to its temporary workers.dev URL"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,11 +41,50 @@ jobs:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
           NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: npx opennextjs-cloudflare build
 
       - name: Validate Cloudflare Worker bundle (dry run)
         run: npx wrangler deploy --dry-run
+
+
+      - name: Deploy Chakho to workers.dev with encrypted runtime secrets
+        if: github.event_name == 'workflow_dispatch' && inputs.deploy_to_workers_dev == true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          test -n "$SUPABASE_URL"
+          test -n "$SUPABASE_SERVICE_ROLE_KEY"
+
+          SECRETS_FILE="$RUNNER_TEMP/chakho-runtime-secrets.json"
+          trap 'rm -f "$SECRETS_FILE"' EXIT
+
+          node -e '
+            const fs = require("fs");
+            const keys = [
+              "SUPABASE_URL",
+              "NEXT_PUBLIC_SUPABASE_URL",
+              "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+              "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+              "SUPABASE_SERVICE_ROLE_KEY"
+            ];
+            const data = {};
+            for (const key of keys) {
+              if (!process.env[key]) throw new Error("Missing required secret: " + key);
+              data[key] = process.env[key];
+            }
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/chakho-runtime-secrets.json", JSON.stringify(data), { mode: 0o600 });
+          '
+
+          npx opennextjs-cloudflare deploy -- --secrets-file "$SECRETS_FILE"
 
       - name: Save build artifact
         uses: actions/upload-artifact@v4
