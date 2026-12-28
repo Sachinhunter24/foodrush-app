@@ -1,6 +1,9 @@
 name: Chakho Cloudflare Build
 
 on:
+  push:
+    branches:
+      - feat/masala-junction-menu-fix
   workflow_dispatch:
 
 permissions:
