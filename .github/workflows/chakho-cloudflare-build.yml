@@ -1,0 +1,43 @@
+name: Chakho Cloudflare Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install project dependencies
+        run: npm ci
+
+      - name: Install Cloudflare tools
+        run: npm install --no-save --package-lock=false @opennextjs/cloudflare@latest wrangler@latest
+
+      - name: Build Chakho for Cloudflare
+        env:
+          SUPABASE_URL: https://build-placeholder.supabase.co
+          NEXT_PUBLIC_SUPABASE_URL: https://build-placeholder.supabase.co
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: build-placeholder
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: build-placeholder
+          SUPABASE_SERVICE_ROLE_KEY: build-placeholder
+        run: npx opennextjs-cloudflare build
+
+      - name: Save build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chakho-cloudflare-build
+          path: .open-next/
+          if-no-files-found: error
