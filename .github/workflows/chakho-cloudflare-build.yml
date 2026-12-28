@@ -31,11 +31,11 @@ jobs:
 
       - name: Build Chakho for Cloudflare
         env:
-          SUPABASE_URL: https://build-placeholder.supabase.co
-          NEXT_PUBLIC_SUPABASE_URL: https://build-placeholder.supabase.co
-          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: build-placeholder
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: build-placeholder
-          SUPABASE_SERVICE_ROLE_KEY: build-placeholder
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: npx opennextjs-cloudflare build
 
       - name: Validate Cloudflare Worker bundle (dry run)
