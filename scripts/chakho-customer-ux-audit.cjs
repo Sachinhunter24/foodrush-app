@@ -342,9 +342,14 @@ function known(id, name, status, evidence, limitation = '') {
     `Additional findings: ${report.findings.length}`,
     '',
     '## Six known customer problems',
-    ...report.knownProblems.map(p =>
-      `- ${p.id} ${p.name}: **${p.status}** — ${p.evidence}`
-    ),
+    ...report.knownProblems.map(p => {
+      const evidence = typeof p.evidence === 'string'
+        ? p.evidence
+        : Object.entries(p.evidence || {})
+            .map(([key, value]) => `${key}: ${value}`)
+            .join('; ');
+      return `- ${p.id} ${p.name}: **${p.status}** — ${evidence}`;
+    }),
     '',
     '## Additional finding counts',
     ...Object.entries(counts).map(([k,v]) => `- ${k}: ${v}`),
