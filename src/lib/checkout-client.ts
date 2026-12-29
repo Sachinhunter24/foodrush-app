@@ -47,15 +47,17 @@ function loadRazorpayScript(): Promise<boolean> {
       "razorpay-checkout-js"
     ) as HTMLScriptElement | null;
 
+    const isNewScript = !script;
+
     if (!script) {
       script = document.createElement("script");
       script.id = "razorpay-checkout-js";
       script.src = "https://checkout.razorpay.com/v1/checkout.js";
       script.async = true;
-      document.body.appendChild(script);
     }
 
     let settled = false;
+    let timeout: ReturnType<typeof setTimeout>;
 
     const finish = (success: boolean) => {
       if (settled) return;
@@ -63,18 +65,26 @@ function loadRazorpayScript(): Promise<boolean> {
       clearTimeout(timeout);
       script?.removeEventListener("load", onLoad);
       script?.removeEventListener("error", onError);
+
+      if (!success) script?.remove();
+
       resolve(success && !!window.Razorpay);
     };
 
     const onLoad = () => finish(true);
     const onError = () => finish(false);
 
-    const timeout = setTimeout(() => finish(false), 15000);
-
+    // Attach listeners before appending a new script.
     script.addEventListener("load", onLoad, { once: true });
     script.addEventListener("error", onError, { once: true });
 
-    // Recheck after listeners are attached to avoid a load-event race.
+    timeout = setTimeout(() => finish(false), 15000);
+
+    if (isNewScript) {
+      document.body.appendChild(script);
+    }
+
+    // Handles a script that loaded before this call.
     if (window.Razorpay) finish(true);
   });
 }
