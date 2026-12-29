@@ -212,12 +212,12 @@ export default function OrdersPage() {
             >
               {refreshing ? 'Refreshing…' : '↻ Refresh'}
             </button>
-            <Link
-              href="/customer"
+            <a
+              href="/"
               className="rounded-xl bg-orange-500 px-4 py-2 text-sm font-bold text-white hover:bg-orange-400"
             >
               Order food
-            </Link>
+            </a>
           </div>
         </header>
 
