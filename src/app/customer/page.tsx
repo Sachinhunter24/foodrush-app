@@ -61,6 +61,9 @@ export default function CustomerPage() {
   const [user, setUser] = useState<any>(null)
   const [loading, setLoading] = useState(true)
   const [menu, setMenu] = useState<MenuItem[]>([])
+  const [restaurantId, setRestaurantId] = useState('')
+  const [restaurantDeliveryFee, setRestaurantDeliveryFee] = useState(20)
+  const [freeDeliveryAbove, setFreeDeliveryAbove] = useState(99)
   const [cart, setCart] = useState<CartItem[]>([])
   const [cartOwnerId, setCartOwnerId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
@@ -93,6 +96,12 @@ export default function CustomerPage() {
       if (!response.ok || !result.success) {
         throw new Error(result.error || 'Could not load menu.')
       }
+      if (!result.restaurant?.id) {
+        throw new Error('Restaurant information is unavailable.')
+      }
+      setRestaurantId(result.restaurant.id)
+      setRestaurantDeliveryFee(Number(result.restaurant.delivery_fee ?? 20))
+      setFreeDeliveryAbove(Number(result.restaurant.free_delivery_above ?? 99))
       setMenu(result.items ?? [])
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Menu unavailable.')
@@ -251,7 +260,7 @@ export default function CustomerPage() {
 
   const totalQty = cart.reduce((sum, item) => sum + item.qty, 0)
   const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0)
-  const deliveryFee = cart.length ? 30 : 0
+  const deliveryFee = cart.length && subtotal < freeDeliveryAbove ? restaurantDeliveryFee : 0
   const grandTotal = subtotal + deliveryFee
 
   function addItem(item: MenuItem) {
@@ -418,6 +427,7 @@ export default function CustomerPage() {
       setMessage("Opening secure checkout...");
 
       const result = await startChakhoCheckout({
+        restaurantId,
         addressId: savedAddressId,
         userId,
         accessToken: token,
@@ -444,6 +454,7 @@ export default function CustomerPage() {
       }
 
       setCart([]);
+      window.localStorage.removeItem(`foodrush-customer-cart:${userId}`);
       setSharedCartUser(userId);
       clearSharedCart();
       setShowCart(false);

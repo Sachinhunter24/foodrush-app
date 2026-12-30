@@ -9,7 +9,6 @@ import { createClient } from "../../../lib/supabase/client";
 import { useCartStore } from "../../../lib/cartStore";
 
 const supabase = createClient();
-const DELIVERY_FEE = 30;
 
 interface CartEntry {
   id: string;
@@ -47,6 +46,9 @@ export default function CartCheckoutPage() {
   const setCartUser = useCartStore((state) => state.setCartUser);
 
   const [cartItems, setCartItems] = useState<CartEntry[]>([]);
+  const [restaurantId, setRestaurantId] = useState('');
+  const [restaurantDeliveryFee, setRestaurantDeliveryFee] = useState(20);
+  const [freeDeliveryAbove, setFreeDeliveryAbove] = useState(99);
   const [cartUserId, setCartUserId] = useState<string | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [customerName, setCustomerName] = useState("");
@@ -60,6 +62,26 @@ export default function CartCheckoutPage() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/menu', { cache: 'no-store' })
+      .then(async (response) => {
+        const result = await response.json();
+        if (!response.ok || !result.success || !result.restaurant?.id) {
+          throw new Error(result.error || 'Restaurant information is unavailable.');
+        }
+        if (active) {
+          setRestaurantId(result.restaurant.id);
+          setRestaurantDeliveryFee(Number(result.restaurant.delivery_fee ?? 20));
+          setFreeDeliveryAbove(Number(result.restaurant.free_delivery_above ?? 99));
+        }
+      })
+      .catch((error) => {
+        if (active) setErrorMsg(error instanceof Error ? error.message : 'Restaurant unavailable.');
+      });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -233,7 +255,7 @@ export default function CartCheckoutPage() {
     [cartItems]
   );
 
-  const deliveryFee = cartItems.length ? DELIVERY_FEE : 0;
+  const deliveryFee = cartItems.length && subtotal < freeDeliveryAbove ? restaurantDeliveryFee : 0;
   const grandTotal = subtotal + deliveryFee;
 
   function updateQty(id: string, delta: number) {
@@ -299,6 +321,7 @@ export default function CartCheckoutPage() {
         Number(checkoutAddress.longitude) <= 180;
 
       const result = await startChakhoCheckout({
+        restaurantId,
         addressId: checkoutAddress.id,
         accountPhone: accountPhone.trim(),
         customerName: customerName.trim(),
@@ -321,6 +344,7 @@ export default function CartCheckoutPage() {
       }
 
       clearCart();
+      window.localStorage.removeItem(`foodrush-customer-cart:${userId}`);
       setCartItems([]);
       setStatusMsg("Order confirmed. Opening your orders...");
       router.push("/orders");
