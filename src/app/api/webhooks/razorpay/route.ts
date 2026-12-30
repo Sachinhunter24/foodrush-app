@@ -111,7 +111,7 @@ export async function POST(req: NextRequest) {
 
     const admin = getSupabaseAdmin();
 
-    const { data: order, error: lookupError } = await admin
+    let { data: order, error: lookupError } = await admin
       .from("chakho_orders")
       .select("*")
       .eq("razorpay_order_id", razorpayOrderId)
@@ -126,10 +126,289 @@ export async function POST(req: NextRequest) {
     }
 
     if (!order) {
-      return NextResponse.json(
-        { error: "Matching order not found yet." },
-        { status: 500 }
+      const { data: intent, error: intentError } = await admin
+        .from("chakho_checkout_intents")
+        .select("*")
+        .eq("razorpay_order_id", razorpayOrderId)
+        .maybeSingle();
+
+      if (intentError) {
+        console.error("Webhook checkout intent lookup failed:", intentError);
+        return NextResponse.json(
+          { error: "Checkout intent lookup failed." },
+          { status: 500 }
+        );
+      }
+
+      if (!intent) {
+        return NextResponse.json(
+          { error: "Matching checkout session not found." },
+          { status: 500 }
+        );
+      }
+
+      const intentAmount = Number(intent.total_amount);
+      const intentExpectedPaise = Math.round(intentAmount * 100);
+      const intentMethod = String(intent.order_payload?.payment_method || "");
+
+      if (
+        !Number.isFinite(intentAmount) ||
+        intentAmount <= 0 ||
+        !Number.isSafeInteger(intentExpectedPaise) ||
+        amountPaise !== intentExpectedPaise ||
+        !["UPI", "CARD"].includes(intentMethod)
+      ) {
+        console.error("Webhook checkout intent amount/method mismatch.");
+        return NextResponse.json(
+          { error: "Payment amount or method mismatch." },
+          { status: 409 }
+        );
+      }
+
+      await receiveWebhookEvent(admin, {
+        eventId,
+        eventType,
+        razorpayOrderId,
+        paymentId,
+        payload: event,
+      });
+
+      if (eventType === "payment.failed") {
+        const [failedKeyId, failedKeySecret] = await Promise.all([
+          getVaultSecret("razorpay_key_id"),
+          getVaultSecret("razorpay_key_secret"),
+        ]);
+
+        const failedGatewayResponse = await fetch(
+          `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`,
+          {
+            headers: {
+              Authorization:
+                "Basic " +
+                Buffer.from(`${failedKeyId}:${failedKeySecret}`).toString("base64"),
+            },
+            cache: "no-store",
+          }
+        );
+
+        if (!failedGatewayResponse.ok) {
+          return NextResponse.json(
+            { error: "Failed payment verification requires retry." },
+            { status: 502 }
+          );
+        }
+
+        const failedGatewayPayment = await failedGatewayResponse.json();
+
+        if (
+          failedGatewayPayment.id !== paymentId ||
+          failedGatewayPayment.order_id !== razorpayOrderId ||
+          failedGatewayPayment.status !== "failed" ||
+          failedGatewayPayment.currency !== "INR" ||
+          Number(failedGatewayPayment.amount) !== amountPaise
+        ) {
+          return NextResponse.json(
+            { error: "Failed payment details do not match webhook." },
+            { status: 409 }
+          );
+        }
+
+        const { data: failedIntent, error: failedIntentError } = await admin
+          .from("chakho_checkout_intents")
+          .update({
+            status: "FAILED",
+            failure_code: payment?.error_code ? String(payment.error_code) : null,
+            failure_description: payment?.error_description
+              ? String(payment.error_description)
+              : null,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", intent.id)
+          .eq("status", "CREATED")
+          .select("id")
+          .maybeSingle();
+
+        if (failedIntentError) {
+          console.error("Checkout intent failure update failed:", failedIntentError);
+          return NextResponse.json(
+            { error: "Checkout failure update failed; retry required." },
+            { status: 500 }
+          );
+        }
+
+        if (!failedIntent) {
+          const { data: currentIntent, error: currentIntentError } = await admin
+            .from("chakho_checkout_intents")
+            .select("status")
+            .eq("id", intent.id)
+            .maybeSingle();
+
+          if (currentIntentError || !currentIntent) {
+            return NextResponse.json(
+              { error: "Checkout intent status could not be verified." },
+              { status: 500 }
+            );
+          }
+
+          if (currentIntent.status !== "FAILED") {
+            const { error: reviewError } = await admin
+              .from("chakho_webhook_events")
+              .update({
+                processing_status: "REVIEW_REQUIRED",
+                last_error: "Failed payment received for an intent not in CREATED or FAILED state.",
+              })
+              .eq("event_id", eventId);
+
+            if (reviewError) {
+              return NextResponse.json(
+                { error: "Webhook requires review; receipt update failed." },
+                { status: 500 }
+              );
+            }
+
+            return NextResponse.json({
+              ok: true,
+              status: "REVIEW_REQUIRED",
+              checkoutIntent: true,
+            });
+          }
+        }
+
+        const { error: failedReceiptError } = await admin
+          .from("chakho_webhook_events")
+          .update({
+            processing_status: "PROCESSED",
+            processed_at: new Date().toISOString(),
+            last_error: null,
+          })
+          .eq("event_id", eventId);
+
+        if (failedReceiptError) {
+          console.error("Failed webhook receipt update failed:", failedReceiptError);
+          return NextResponse.json(
+            { error: "Webhook receipt update failed; retry required." },
+            { status: 500 }
+          );
+        }
+
+        return NextResponse.json({
+          ok: true,
+          status: "PROCESSED",
+          eventType,
+          checkoutIntent: true,
+        });
+      }
+
+      const [razorpayKeyId, razorpayKeySecret] = await Promise.all([
+        getVaultSecret("razorpay_key_id"),
+        getVaultSecret("razorpay_key_secret"),
+      ]);
+
+      const gatewayResponse = await fetch(
+        `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`,
+        {
+          headers: {
+            Authorization:
+              "Basic " +
+              Buffer.from(`${razorpayKeyId}:${razorpayKeySecret}`).toString("base64"),
+          },
+          cache: "no-store",
+        }
       );
+
+      if (!gatewayResponse.ok) {
+        console.error("Webhook gateway payment verification failed:", gatewayResponse.status);
+        return NextResponse.json(
+          { error: "Gateway payment verification failed; retry required." },
+          { status: 502 }
+        );
+      }
+
+      const gatewayPayment = await gatewayResponse.json();
+
+      if (
+        gatewayPayment.id !== paymentId ||
+        gatewayPayment.order_id !== razorpayOrderId ||
+        gatewayPayment.status !== "captured" ||
+        gatewayPayment.currency !== "INR" ||
+        Number(gatewayPayment.amount) !== amountPaise
+      ) {
+        return NextResponse.json(
+          { error: "Gateway payment details do not match webhook." },
+          { status: 409 }
+        );
+      }
+
+      // Prevent a captured payment from being linked to another order or intent.
+      const { data: reusedOrderPayment, error: reusedOrderError } = await admin
+        .from("chakho_orders")
+        .select("id")
+        .or(
+          `razorpay_payment_id.eq.${paymentId},payment_id.eq.${paymentId}`
+        )
+        .limit(1)
+        .maybeSingle();
+
+      const { data: reusedIntentPayment, error: reusedIntentError } = await admin
+        .from("chakho_checkout_intents")
+        .select("id")
+        .eq("razorpay_payment_id", paymentId)
+        .neq("id", intent.id)
+        .limit(1)
+        .maybeSingle();
+
+      if (reusedOrderError || reusedIntentError) {
+        console.error("Webhook intent payment ownership check failed.");
+        return NextResponse.json(
+          { error: "Could not validate payment ownership." },
+          { status: 500 }
+        );
+      }
+
+      if (reusedOrderPayment || reusedIntentPayment) {
+        return NextResponse.json(
+          { error: "Payment is already linked to another order or checkout." },
+          { status: 409 }
+        );
+      }
+
+      const checkoutSignature = crypto
+        .createHmac("sha256", razorpayKeySecret)
+        .update(`${razorpayOrderId}|${paymentId}`)
+        .digest("hex");
+
+      const { error: finalizeError } = await admin.rpc(
+        "chakho_finalize_checkout_intent",
+        {
+          p_razorpay_order_id: razorpayOrderId,
+          p_razorpay_payment_id: paymentId,
+          p_razorpay_signature: checkoutSignature,
+        }
+      );
+
+      if (finalizeError) {
+        console.error("Webhook checkout intent finalization failed:", finalizeError);
+        return NextResponse.json(
+          { error: "Checkout finalization failed; retry required." },
+          { status: 500 }
+        );
+      }
+
+      const { data: finalizedOrder, error: finalizedLookupError } = await admin
+        .from("chakho_orders")
+        .select("*")
+        .eq("razorpay_order_id", razorpayOrderId)
+        .maybeSingle();
+
+      if (finalizedLookupError || !finalizedOrder) {
+        console.error("Finalized webhook order lookup failed:", finalizedLookupError);
+        return NextResponse.json(
+          { error: "Finalized order could not be loaded." },
+          { status: 500 }
+        );
+      }
+
+      order = finalizedOrder;
     }
 
     const orderAmount = Number(order.total_amount);

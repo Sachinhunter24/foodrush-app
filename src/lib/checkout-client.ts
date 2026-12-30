@@ -8,6 +8,7 @@ export interface CheckoutItem {
 }
 
 export interface CheckoutPayload {
+  restaurantId: string;
   addressId: string;
   accountPhone: string;
   customerName: string;
@@ -107,6 +108,8 @@ export async function startChakhoCheckout(payload: CheckoutPayload): Promise<{
     return { ok: false, error: "Please enter your complete delivery address." };
   if (!/^\d{6}$/.test(cleanPin))
     return { ok: false, error: "Please enter a valid 6-digit PIN code." };
+  if (!payload.restaurantId?.trim())
+    return { ok: false, error: "Restaurant could not be verified. Please refresh the menu." };
   if (!payload.addressId?.trim())
     return { ok: false, error: "Delivery address could not be verified." };
   if (!Array.isArray(payload.items) || payload.items.length === 0)
@@ -115,6 +118,7 @@ export async function startChakhoCheckout(payload: CheckoutPayload): Promise<{
 
   const storageKey = `chakho_checkout_idempotency:${payload.userId || 'guest'}`;
   const cartFingerprint = JSON.stringify({
+    restaurantId: payload.restaurantId,
     userId: payload.userId || null,
     addressId: payload.addressId,
     accountPhone: payload.accountPhone,

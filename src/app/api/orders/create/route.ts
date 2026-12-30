@@ -72,6 +72,7 @@ export async function POST(request: NextRequest) {
     const phone = String(body.accountPhone ?? '').replace(/\D/g, '').slice(-10)
     const customerName = String(body.customerName ?? '').trim()
     const addressId = String(body.addressId ?? body.address_id ?? '').trim()
+    const restaurantId = String(body.restaurantId ?? '').trim()
     const paymentMethod = String(body.paymentMethod ?? '').toUpperCase()
     const idempotencyKey = String(body.idempotencyKey ?? request.headers.get('x-idempotency-key') ?? '').trim()
     const incomingItems = body.items as IncomingItem[]
@@ -80,7 +81,25 @@ export async function POST(request: NextRequest) {
       return jsonError('Choose a saved delivery address before checkout.', 400)
     }
 
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(restaurantId)) {
+      return jsonError('Choose a valid restaurant before checkout.', 400)
+    }
+
     const db = adminDb()
+    const { data: restaurant, error: restaurantError } = await db
+      .from('restaurants')
+      .select('id,is_active,delivery_fee,free_delivery_above')
+      .eq('id', restaurantId)
+      .maybeSingle()
+
+    if (restaurantError) {
+      console.error('Checkout restaurant lookup failed:', restaurantError.message)
+      return jsonError('Could not verify the restaurant. Please retry.', 503)
+    }
+    if (!restaurant || !restaurant.is_active) {
+      return jsonError('This restaurant is not accepting orders right now.', 409)
+    }
+
     const { data: savedAddress, error: addressLookupError } = await db
       .from('foodrush_customer_addresses')
       .select('id,user_id,address_line,pincode,latitude,longitude')
@@ -126,6 +145,7 @@ export async function POST(request: NextRequest) {
       .map((item) => ({ id: String(item.id ?? '').trim(), qty: Number(item.qty), price: Number(item.price) }))
       .sort((a, b) => a.id.localeCompare(b.id))
     const checkoutFingerprint = createHash('sha256').update(JSON.stringify({
+      restaurantId,
       userId: user.id,
       phone,
       customerName,
@@ -183,6 +203,56 @@ export async function POST(request: NextRequest) {
       })
     }
 
+    let existingIntent: any = null
+
+    if (paymentMethod === 'UPI') {
+      const { data, error } = await db
+        .from('chakho_checkout_intents')
+        .select('*')
+        .eq('auth_user_id', user.id)
+        .eq('idempotency_key', idempotencyKey)
+        .maybeSingle()
+
+      if (error) {
+        console.error('Checkout intent lookup failed:', error.message)
+        return jsonError('Could not verify your payment session. Please retry.', 503)
+      }
+
+      existingIntent = data
+
+      if (existingIntent) {
+        if (existingIntent.checkout_fingerprint !== checkoutFingerprint) {
+          return jsonError('This checkout reference belongs to a different cart or delivery request. Refresh your cart and retry.', 409)
+        }
+
+        if (existingIntent.status === 'CREATED') {
+          const keyId = await getOptionalVaultSecret('razorpay_key_id')
+          if (!keyId) return jsonError('Online payment is temporarily unavailable.', 503)
+
+          return Response.json({
+            success: true,
+            duplicate: true,
+            order: null,
+            razorpay: {
+              keyId,
+              amountPaise: Number(existingIntent.total_amount) * 100,
+              currency: 'INR',
+              razorpayOrderId: existingIntent.razorpay_order_id,
+            },
+            razorpayOrder: {
+              id: existingIntent.razorpay_order_id,
+              amount: Number(existingIntent.total_amount) * 100,
+              currency: 'INR',
+            },
+          })
+        }
+
+        if (existingIntent.status !== 'FAILED') {
+          return jsonError('Your previous payment is being processed. Please check your orders before retrying.', 409)
+        }
+      }
+    }
+
     const allowedPins = (process.env.FOODRUSH_ALLOWED_PINCODES || '831001,831002,831005,831013')
       .split(',')
       .map((value) => value.trim())
@@ -219,6 +289,7 @@ export async function POST(request: NextRequest) {
     const { data: menuRows, error: menuError } = await db
       .from('menu_items')
       .select('id,name,price,is_available')
+      .eq('restaurant_id', restaurantId)
       .in('id', ids)
 
     if (menuError) return jsonError('Menu validation is temporarily unavailable.', 503)
@@ -254,7 +325,16 @@ export async function POST(request: NextRequest) {
     }
 
     const itemTotal = verifiedItems.reduce((sum, item) => sum + item.price * item.qty, 0)
-    const deliveryFee = 30
+    const configuredDeliveryFee = Number(restaurant.delivery_fee)
+    const freeDeliveryAbove = Number(restaurant.free_delivery_above)
+    if (
+      !Number.isSafeInteger(configuredDeliveryFee) || configuredDeliveryFee < 0 ||
+      !Number.isSafeInteger(freeDeliveryAbove) || freeDeliveryAbove < 0
+    ) {
+      console.error('Invalid delivery configuration for restaurant:', restaurantId)
+      return jsonError('Restaurant delivery pricing is temporarily unavailable.', 503)
+    }
+    const deliveryFee = itemTotal >= freeDeliveryAbove ? 0 : configuredDeliveryFee
     const total = itemTotal + deliveryFee
 
     if (!Number.isSafeInteger(total) || total <= 0) return jsonError('Order total is invalid.', 400)
@@ -263,9 +343,11 @@ export async function POST(request: NextRequest) {
     let razorpayKeyId: string | null = null
 
     if (paymentMethod === 'UPI') {
-      const keyId = await getOptionalVaultSecret('razorpay_key_id')
+      const [keyId, keySecret] = await Promise.all([
+        getOptionalVaultSecret('razorpay_key_id'),
+        getOptionalVaultSecret('razorpay_key_secret'),
+      ])
       razorpayKeyId = keyId || null
-      const keySecret = await getOptionalVaultSecret('razorpay_key_secret')
 
       if (!keyId || !keySecret) return jsonError('Online payment is temporarily unavailable. Please try COD or again later.', 503)
 
@@ -297,6 +379,7 @@ export async function POST(request: NextRequest) {
     const insertPayload = {
       order_code: orderCode,
       auth_user_id: user.id,
+      restaurant_id: restaurantId,
       idempotency_key: idempotencyKey,
       checkout_fingerprint: checkoutFingerprint,
       account_phone: phone,
@@ -314,6 +397,67 @@ export async function POST(request: NextRequest) {
       total_amount: total,
       status: paymentMethod === 'COD' ? 'CONFIRMED' : 'PENDING_PAYMENT',
       updated_at: new Date().toISOString(),
+    }
+
+    if (paymentMethod === 'UPI') {
+      if (existingIntent?.status === 'FAILED') {
+        const { data, error } = await db
+          .from('chakho_checkout_intents')
+          .update({
+            checkout_fingerprint: checkoutFingerprint,
+            razorpay_order_id: razorpayOrderId,
+            total_amount: total,
+            order_payload: insertPayload,
+            status: 'CREATED',
+            razorpay_payment_id: null,
+            razorpay_signature: null,
+            order_id: null,
+            failure_code: null,
+            failure_description: null,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', existingIntent.id)
+          .eq('status', 'FAILED')
+          .select('id')
+          .maybeSingle()
+
+        if (error || !data) {
+          console.error('Failed checkout intent retry update:', error?.message || 'Intent state changed')
+          return jsonError('Payment retry is already being processed. Please retry checkout.', 409)
+        }
+      } else {
+        const { error: intentError } = await db
+          .from('chakho_checkout_intents')
+          .insert({
+            auth_user_id: user.id,
+            idempotency_key: idempotencyKey,
+            checkout_fingerprint: checkoutFingerprint,
+            razorpay_order_id: razorpayOrderId,
+            total_amount: total,
+            order_payload: insertPayload,
+          })
+
+        if (intentError) {
+          console.error('UPI checkout intent save failed:', intentError.message)
+          return jsonError('Payment session could not be saved. Please retry safely.', 503)
+        }
+      }
+
+      return Response.json({
+        success: true,
+        order: null,
+        razorpay: razorpayOrderId && razorpayKeyId
+          ? {
+              keyId: razorpayKeyId,
+              amountPaise: total * 100,
+              currency: 'INR',
+              razorpayOrderId,
+            }
+          : null,
+        razorpayOrder: razorpayOrderId
+          ? { id: razorpayOrderId, amount: total * 100, currency: 'INR' }
+          : null,
+      })
     }
 
     const { data: order, error: insertError } = await db

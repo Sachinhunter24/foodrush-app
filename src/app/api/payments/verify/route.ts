@@ -137,7 +137,34 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (!order || order.auth_user_id !== user.id) {
+    let checkoutIntent: any = null;
+
+    if (!order) {
+      const { data: intent, error: intentError } = await admin
+        .from("chakho_checkout_intents")
+        .select("*")
+        .eq("razorpay_order_id", orderId)
+        .maybeSingle();
+
+      if (intentError) {
+        console.error("Checkout intent lookup failed:", intentError);
+        return NextResponse.json(
+          { error: "Could not load checkout session." },
+          { status: 500 }
+        );
+      }
+
+      if (!intent || intent.auth_user_id !== user.id) {
+        return NextResponse.json(
+          { error: "Order not found." },
+          { status: 404 }
+        );
+      }
+
+      checkoutIntent = intent;
+    }
+
+    if (order && order.auth_user_id !== user.id) {
       return NextResponse.json(
         { error: "Order not found." },
         { status: 404 }
@@ -145,8 +172,11 @@ export async function POST(req: NextRequest) {
     }
 
     if (
-      order.payment_method === "COD" ||
-      order.status === "CANCELLED"
+      (order && order.payment_method === "COD") ||
+      (order && order.status === "CANCELLED") ||
+      (checkoutIntent && !["UPI", "CARD"].includes(
+        String(checkoutIntent.order_payload?.payment_method)
+      ))
     ) {
       return NextResponse.json(
         { error: "This order cannot accept online payment." },
@@ -182,7 +212,9 @@ export async function POST(req: NextRequest) {
     }
 
     const payment = await paymentResponse.json();
-    const expectedPaise = Math.round(Number(order.total_amount) * 100);
+    const expectedPaise = Math.round(
+      Number(order ? order.total_amount : checkoutIntent.total_amount) * 100
+    );
 
     if (
       payment.id !== paymentId ||
@@ -202,13 +234,16 @@ export async function POST(req: NextRequest) {
     }
 
     // Prevent payment ID reuse across different orders.
-    const { data: reusedPayment, error: reuseError } = await admin
+    const reuseQuery = admin
       .from("chakho_orders")
       .select("id")
       .or(
         `razorpay_payment_id.eq.${paymentId},payment_id.eq.${paymentId}`
-      )
-      .neq("id", order.id)
+      );
+
+    if (order) reuseQuery.neq("id", order.id);
+
+    const { data: reusedPayment, error: reuseError } = await reuseQuery
       .limit(1)
       .maybeSingle();
 
@@ -225,6 +260,39 @@ export async function POST(req: NextRequest) {
         { error: "Payment is already linked to another order." },
         { status: 409 }
       );
+    }
+
+    if (checkoutIntent) {
+      const { data: finalized, error: finalizeError } = await admin.rpc(
+        "chakho_finalize_checkout_intent",
+        {
+          p_razorpay_order_id: orderId,
+          p_razorpay_payment_id: paymentId,
+          p_razorpay_signature: signature,
+        }
+      );
+
+      if (finalizeError || !finalized?.order) {
+        console.error("Checkout intent finalization failed:", finalizeError);
+        return NextResponse.json(
+          { error: "Payment captured, but order confirmation needs retry." },
+          { status: 500 }
+        );
+      }
+
+      const finalizedOrder = finalized.order;
+      await recordCapturedPaymentAttempt(
+        admin,
+        finalizedOrder,
+        orderId,
+        paymentId
+      );
+
+      return NextResponse.json({
+        verified: true,
+        order: customerOrderSummary(finalizedOrder),
+        alreadyVerified: finalized.created === false,
+      });
     }
 
     const existingPaymentId = String(
