@@ -6,7 +6,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: 'Chakho - Food Delivery',
     short_name: 'Chakho',
     description: 'Fresh pure-veg meals delivered with live kitchen and delivery tracking.',
-    start_url: '/customer',
+    start_url: '/',
     scope: '/',
     display: 'standalone',
     display_override: ['standalone'],
@@ -15,15 +15,15 @@ export default function manifest(): MetadataRoute.Manifest {
     theme_color: '#087d78',
     icons: [
       {
-        src: '/icons/chakho-192.png',
+        src: '/icons/chakho.svg',
         sizes: '192x192',
-        type: 'image/png',
+        type: 'image/svg+xml',
         purpose: 'any',
       },
       {
-        src: '/icons/chakho-512.png',
+        src: '/icons/chakho.svg',
         sizes: '512x512',
-        type: 'image/png',
+        type: 'image/svg+xml',
         purpose: 'maskable',
       },
     ],

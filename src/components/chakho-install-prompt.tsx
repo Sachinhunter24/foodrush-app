@@ -104,7 +104,7 @@ export default function ChakhoInstallPrompt() {
     >
       <div className="flex items-start gap-3">
         <img
-          src="/icons/chakho-180.png"
+          src="/icons/chakho.svg"
           alt=""
           width="48"
           height="48"

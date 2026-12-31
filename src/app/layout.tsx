@@ -15,8 +15,8 @@ export const metadata: Metadata = {
   },
   icons: {
     icon: [
-      { url: '/icons/chakho-192.png', sizes: '192x192', type: 'image/png' },
-      { url: '/icons/chakho-512.png', sizes: '512x512', type: 'image/png' },
+      { url: '/icons/chakho.svg', sizes: 'any', type: 'image/svg+xml' },
+      { url: '/icons/chakho.svg', sizes: 'any', type: 'image/svg+xml' },
     ],
     apple: [{ url: '/icons/chakho-180.png', sizes: '180x180', type: 'image/png' }],
   },

@@ -272,13 +272,13 @@ export default function HomePage() {
                       <Store className="w-5 h-5" />
                     </div>
                     <div>
-                      <h2 className="text-2xl font-black text-gray-900">{rest.name}</h2>
-                      <p className="text-xs sm:text-sm text-gray-500">
+                      <h2 className="text-2xl font-black text-gray-900 dark:text-white">{rest.name}</h2>
+                      <p className="text-xs sm:text-sm text-gray-500 dark:text-neutral-300">
                         {rest.cuisine} • {rest.prep_time_mins} mins • Delivery ₹30
                       </p>
                     </div>
                   </div>
-                  <span className="text-xs font-semibold px-3 py-1 rounded-full bg-gray-100 text-gray-700">
+                  <span className="text-xs font-semibold px-3 py-1 rounded-full bg-gray-100 text-gray-700 dark:bg-neutral-800 dark:text-neutral-100">
                     {restItems.length} items
                   </span>
                 </div>
