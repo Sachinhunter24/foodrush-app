@@ -12,7 +12,7 @@ export default function manifest(): MetadataRoute.Manifest {
     display_override: ['standalone'],
     orientation: 'portrait',
     background_color: '#f9fafb',
-    theme_color: '#087d78',
+    theme_color: '#0a0a0a',
     icons: [
       {
         src: '/icons/chakho.svg',
